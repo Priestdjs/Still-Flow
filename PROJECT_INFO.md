@@ -121,3 +121,70 @@ rna_seq_analysis/
   - 完成 Net 模块后
   - 完成配置文件调整后
   - 完成脚本编写后
+
+### 脚本编写规范
+
+#### 开始编写前的准备
+
+1. **阅读环境文件**
+   - 每个模块有对应的环境配置文件（位于 `workflow/envs/`）
+   - 开始编写脚本前必须先阅读对应的环境文件
+   - 确认环境中已安装的工具有哪些
+
+2. **检查工具的适用性**
+   - 评估现有工具是否满足需求
+   - 兼顾稳定性和效率
+   - 如需更换工具，需同步更新环境文件
+
+#### 脚本编写原则
+
+1. **输入输出环环相扣**
+   - 前一个规则的输出是后一个规则的输入
+   - 确保每个模块的输出文件格式正确
+   - 检查文件路径和命名一致性
+
+2. **代码质量**
+   - 添加清晰的注释和文档字符串
+   - 错误处理要完善
+   - 日志输出要清晰
+   - 变量命名规范
+
+3. **一键运行**
+   - 确保整个流程可以通过 `snakemake -j 8` 一键运行
+   - 所有路径使用配置文件中的变量
+   - 处理好依赖关系和并行执行
+
+#### 模块对应关系
+
+| 模块 | 规则文件 | 环境文件 | 脚本目录 |
+|------|----------|----------|----------|
+| QC | qc.rules | qc.yaml | scripts/ |
+| DeRibo | deribo.rules | deribo.yaml | scripts/ |
+| Guide0 | guide0.rules | guide0.yaml | scripts/ |
+| Guide1 | guide1.rules | guide1.yaml | scripts/ |
+| Func | func.rules | func.yaml | scripts/ |
+| Net | net.rules | net.yaml | scripts/ |
+
+## 运行方法
+
+### 基础命令
+
+```bash
+# 运行完整流程
+snakemake -s workflow/snakefile -j 8 --use-conda
+
+# 只运行 QC 模块
+snakemake -s workflow/snakefile qc_targets -j 1 --use-conda
+```
+
+### 参数说明
+
+- `-s workflow/snakefile`: 指定工作流文件
+- `-j 8`: 使用 8 个核心并行执行
+- `--use-conda`: **必须添加**，启用 Conda 环境管理
+
+### 注意事项
+
+- 每个规则文件中已通过 `conda:` 字段指定所需环境
+- 但必须添加 `--use-conda` 参数才会真正激活 Conda 环境
+- 首次运行时会自动创建 Conda 环境（需要联网下载依赖）

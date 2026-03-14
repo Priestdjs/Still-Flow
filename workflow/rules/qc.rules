@@ -4,39 +4,38 @@
 rule fastqc_raw:
     """原始数据质量评估"""
     input:
-        r1 = "{data_dir}/raw/{{sample}}_1.fastq.gz",
-        r2 = "{data_dir}/raw/{{sample}}_2.fastq.gz"
+        r1 = "data/raw/{sample}_1.fastq.gz",
+        r2 = "data/raw/{sample}_2.fastq.gz"
     output:
-        html1 = "{results_dir}/fastqc_raw/{{sample}}_1_fastqc.html",
-        zip1 = "{results_dir}/fastqc_raw/{{sample}}_1_fastqc.zip",
-        html2 = "{results_dir}/fastqc_raw/{{sample}}_2_fastqc.html",
-        zip2 = "{results_dir}/fastqc_raw/{{sample}}_2_fastqc.zip"
+        "results/fastqc_raw/{sample}_1_fastqc.html",
+        "results/fastqc_raw/{sample}_1_fastqc.zip",
+        "results/fastqc_raw/{sample}_2_fastqc.html",
+        "results/fastqc_raw/{sample}_2_fastqc.zip"
     conda:
         "../envs/qc.yaml"
     log:
-        "{logs_dir}/fastqc/{sample}.log"
+        "logs/fastqc/{sample}.log"
     shell:
-        "fastqc {input.r1} {input.r2} -o {results_dir}/fastqc_raw/ -t 1 2> {log}"
+        "fastqc {input.r1} {input.r2} -o results/fastqc_raw/ -t 1 2> {log}"
 
 
 rule fastp_trim:
     """使用fastp进行质量过滤和接头去除"""
     input:
-        r1 = "{data_dir}/raw/{{sample}}_1.fastq.gz",
-        r2 = "{data_dir}/raw/{{sample}}_2.fastq.gz"
+        r1 = "data/raw/{sample}_1.fastq.gz",
+        r2 = "data/raw/{sample}_2.fastq.gz"
     output:
-        r1_trimmed = "{results_dir}/trimmed/{{sample}}_1_trimmed.fq.gz",
-        r2_trimmed = "{results_dir}/trimmed/{{sample}}_2_trimmed.fq.gz",
-        html = "{results_dir}/trimmed/{{sample}}_fastp.html",
-        json = "{results_dir}/trimmed/{{sample}}_fastp.json"
+        r1_trimmed = "results/trimmed/{sample}_1_trimmed.fq.gz",
+        r2_trimmed = "results/trimmed/{sample}_2_trimmed.fq.gz",
+        html = "results/trimmed/{sample}_fastp.html",
+        json = "results/trimmed/{sample}_fastp.json"
     params:
         quality_cutoff = lambda w: config["qc"]["min_quality"],
-        length_cutoff = lambda w: config["qc"]["min_length"],
-        adapter = lambda w: config["qc"]["adapter"]
+        length_cutoff = lambda w: config["qc"]["min_length"]
     conda:
         "../envs/qc.yaml"
     log:
-        "{logs_dir}/fastp/{sample}.log"
+        "logs/fastp/{sample}.log"
     shell:
         "fastp -i {input.r1} -I {input.r2} "
         "-o {output.r1_trimmed} -O {output.r2_trimmed} "
@@ -50,10 +49,10 @@ rule fastp_trim:
 rule multiqc_report_qc:
     """生成FastQC汇总报告"""
     input:
-        expand("{results_dir}/fastqc_raw/{sample}_1_fastqc.zip", sample=config["samples"])
+        expand("results/fastqc_raw/{sample}_1_fastqc.zip", sample=config["samples"])
     output:
-        "{results_dir}/fastqc_raw/multiqc_report.html"
+        "results/fastqc_raw/multiqc_report.html"
     conda:
         "../envs/qc.yaml"
     shell:
-        "multiqc {results_dir}/fastqc_raw/ -o {results_dir}/fastqc_raw/ --filename multiqc_report.html"
+        "multiqc results/fastqc_raw/ -o results/fastqc_raw/ --filename multiqc_report.html"
