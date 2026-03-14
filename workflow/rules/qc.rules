@@ -1,0 +1,59 @@
+# QC模块规则 - 质控和预处理模块
+# 使用FASTQC进行质量评估，fastp进行预处理
+
+rule fastqc_raw:
+    """原始数据质量评估"""
+    input:
+        r1 = "{data_dir}/raw/{{sample}}_1.fastq.gz",
+        r2 = "{data_dir}/raw/{{sample}}_2.fastq.gz"
+    output:
+        html1 = "{results_dir}/fastqc_raw/{{sample}}_1_fastqc.html",
+        zip1 = "{results_dir}/fastqc_raw/{{sample}}_1_fastqc.zip",
+        html2 = "{results_dir}/fastqc_raw/{{sample}}_2_fastqc.html",
+        zip2 = "{results_dir}/fastqc_raw/{{sample}}_2_fastqc.zip"
+    conda:
+        "../envs/qc.yaml"
+    log:
+        "{logs_dir}/fastqc/{sample}.log"
+    shell:
+        "fastqc {input.r1} {input.r2} -o {results_dir}/fastqc_raw/ -t 1 2> {log}"
+
+
+rule fastp_trim:
+    """使用fastp进行质量过滤和接头去除"""
+    input:
+        r1 = "{data_dir}/raw/{{sample}}_1.fastq.gz",
+        r2 = "{data_dir}/raw/{{sample}}_2.fastq.gz"
+    output:
+        r1_trimmed = "{results_dir}/trimmed/{{sample}}_1_trimmed.fq.gz",
+        r2_trimmed = "{results_dir}/trimmed/{{sample}}_2_trimmed.fq.gz",
+        html = "{results_dir}/trimmed/{{sample}}_fastp.html",
+        json = "{results_dir}/trimmed/{{sample}}_fastp.json"
+    params:
+        quality_cutoff = lambda w: config["qc"]["min_quality"],
+        length_cutoff = lambda w: config["qc"]["min_length"],
+        adapter = lambda w: config["qc"]["adapter"]
+    conda:
+        "../envs/qc.yaml"
+    log:
+        "{logs_dir}/fastp/{sample}.log"
+    shell:
+        "fastp -i {input.r1} -I {input.r2} "
+        "-o {output.r1_trimmed} -O {output.r2_trimmed} "
+        "--html {output.html} --json {output.json} "
+        "--quality_cutoff {params.quality_cutoff} "
+        "--length_cutoff {params.length_cutoff} "
+        "--detect_adapter_for_pe "
+        "2> {log}"
+
+
+rule multiqc_report_qc:
+    """生成FastQC汇总报告"""
+    input:
+        expand("{results_dir}/fastqc_raw/{sample}_1_fastqc.zip", sample=config["samples"])
+    output:
+        "{results_dir}/fastqc_raw/multiqc_report.html"
+    conda:
+        "../envs/qc.yaml"
+    shell:
+        "multiqc {results_dir}/fastqc_raw/ -o {results_dir}/fastqc_raw/ --filename multiqc_report.html"

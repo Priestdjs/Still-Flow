@@ -1,0 +1,2 @@
+# config/config.yaml
+samples: ["sample1"] # 我们只有一个测试样本

@@ -1,0 +1,47 @@
+# Snakemake
+.snakemake/
+snakefile*
+*.smk
+
+# Conda
+.conda/
+conda-envs/
+envs/
+
+# 结果和日志
+results/
+logs/
+*.log
+
+# 数据和参考（大型文件）
+data/
+references/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+.pytest_cache/
+
+# R
+*.Rhistory
+.Rapp.history
+*.RData
+*.rds
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# 中间文件
+*.tmp
+*.temp

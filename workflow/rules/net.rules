@@ -1,0 +1,153 @@
+# Net模块规则 - 生态网络与机制解析模块
+# 使用FlashWeave进行生态网络构建，结合因果推断策略进行机制解析
+
+rule prepare_network_input:
+    """准备网络构建的输入数据"""
+    input:
+        species_abundance = "{results_dir}/species_abundance/species_abundance_matrix.tsv",
+        gene_abundance = "{results_dir}/genecatalog/gene_tpm_matrix_filtered.tsv"
+    output:
+        combined_matrix = "{results_dir}/network/combined_abundance_matrix.tsv"
+    conda:
+        "../envs/net.yaml"
+    script:
+        "../../scripts/prepare_network_input.py"
+
+
+rule flashweave_network:
+    """使用FlashWeave构建生态网络"""
+    input:
+        abundance_matrix = "{results_dir}/network/combined_abundance_matrix.tsv"
+    output:
+        network_file = "{results_dir}/network/flashweave_network.gml",
+        stats_file = "{results_dir}/network/network_stats.tsv"
+    params:
+        sensitive = True,
+        max_neighbors = -1,
+        min_correlation = 0.1,
+        fdr_correction = True
+    conda:
+        "../envs/net.yaml"
+    log:
+        "{logs_dir}/flashweave/network.log"
+    shell:
+        "flashweave {input.abundance_matrix} "
+        "{output.network_file} "
+        "--sensitive "
+        "--max_neighbors -1 "
+        "--min_corr {params.min_correlation} "
+        "--fdr {params.fdr_correction} "
+        "--threads 8 2> {log}"
+
+
+rule network_topology_analysis:
+    """网络拓扑分析"""
+    input:
+        network_file = "{results_dir}/network/flashweave_network.gml"
+    output:
+        topology_stats = "{results_dir}/network/topology_analysis.tsv",
+        degree_distribution = "{results_dir}/network/degree_distribution.tsv"
+    conda:
+        "../envs/net.yaml"
+    script:
+        "../../scripts/network_topology_analysis.py"
+
+
+rule identify_key_species:
+    """识别关键物种（Keystone species）"""
+    input:
+        network_file = "{results_dir}/network/flashweave_network.gml"
+    output:
+        keystone_species = "{results_dir}/network/keystone_species.tsv"
+    conda:
+        "../envs/net.yaml"
+    script:
+        "../../scripts/identify_keystone_species.py"
+
+
+rule causal_inference:
+    """因果推断分析"""
+    input:
+        abundance_matrix = "{results_dir}/network/combined_abundance_matrix.tsv",
+        network_file = "{results_dir}/network/flashweave_network.gml"
+    output:
+        causal_graph = "{results_dir}/network/causal_inference/graph.causal",
+        causal_pairs = "{results_dir}/network/causal_inference/causal_pairs.tsv"
+    conda:
+        "../envs/net.yaml"
+    script:
+        "../../scripts/causal_inference.py"
+
+
+rule correlation_network:
+    """构建相关性网络（备选方案）"""
+    input:
+        abundance_matrix = "{results_dir}/network/combined_abundance_matrix.tsv"
+    output:
+        corr_network = "{results_dir}/network/correlation_network.gml",
+        corr_matrix = "{results_dir}/network/correlation_matrix.tsv"
+    params:
+        method = "spearman",
+        threshold = 0.6,
+        pvalue_threshold = 0.05
+    conda:
+        "../envs/net.yaml"
+    script:
+        "../../scripts/build_correlation_network.py"
+
+
+rule co_occurrence_network:
+    """构建共丰度网络"""
+    input:
+        abundance_matrix = "{results_dir}/species_abundance/species_abundance_matrix.tsv"
+    output:
+        cooccurrence_network = "{results_dir}/network/cooccurrence_network.gml"
+    conda:
+        "../envs/net.yaml"
+    script:
+        "../../scripts/build_cooccurrence_network.py"
+
+
+rule network_visualization:
+    """网络可视化"""
+    input:
+        network_file = "{results_dir}/network/flashweave_network.gml",
+        keystone_species = "{results_dir}/network/keystone_species.tsv"
+    output:
+        network_plot = "{results_dir}/network/figures/network_visualization.pdf",
+        heatmap_plot = "{results_dir}/network/figures/heatmap.pdf"
+    params:
+        layout = "force-directed",
+        figsize = (12, 10),
+        dpi = 300
+    conda:
+        "../envs/net.yaml"
+    script:
+        "../../scripts/network_visualization.R"
+
+
+rule module_detection:
+    """网络模块检测"""
+    input:
+        network_file = "{results_dir}/network/flashweave_network.gml"
+    output:
+        modules = "{results_dir}/network/modules/modules.tsv",
+        module_enrichment = "{results_dir}/network/modules/module_enrichment.tsv"
+    conda:
+        "../envs/net.yaml"
+    script:
+        "../../scripts/module_detection.py"
+
+
+rule integration_analysis:
+    """整合分析 - 宿主-微生物关联分析"""
+    input:
+        host_counts = "{results_dir}/host/host_gene_count_matrix.tsv",
+        micro_abundance = "{results_dir}/species_abundance/species_abundance_matrix.tsv"
+    output:
+        correlation_results = "{results_dir}/integration/host_micro_correlation.tsv",
+        network_plot = "{results_dir}/integration/host_micro_network.pdf"
+    conda:
+        "../envs/net.yaml"
+    script:
+        "../../scripts/integration_analysis.R"

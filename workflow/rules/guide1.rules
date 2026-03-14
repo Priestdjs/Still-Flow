@@ -1,0 +1,171 @@
+# guide1模块规则 - 含参组装模块
+# 支持用户导入宏基因组数据，进行组装、分箱得到MAGs，回贴转录组数据
+
+rule megahit_metagenomic_assembly:
+    """使用MEGAHIT进行宏基因组组装"""
+    input:
+        r1 = "{results_dir}/rrna_removed/{{sample}}_1_clean.fq.gz",
+        r2 = "{results_dir}/rrna_removed/{{sample}}_2_clean.fq.gz"
+    output:
+        contigs = "{results_dir}/assembly/{{sample}}/final.contigs.fa"
+    params:
+        outdir = "{results_dir}/assembly/{{sample}}/",
+        kmer_list = lambda w: ",".join(map(str, config["reference_based"]["assembly"]["kmer_list"])),
+        min_contig_len = lambda w: config["reference_based"]["assembly"]["min_contig_length"],
+        presets = lambda w: config["reference_based"]["assembly"]["presets"]
+    conda:
+        "../envs/guide1.yaml"
+    log:
+        "{logs_dir}/megahit/{sample}.log"
+    shell:
+        "megahit -1 {input.r1} -2 {input.r2} "
+        "-o {params.outdir} "
+        "--min-contig-len {params.min_contig_len} "
+        "--k-list {params.kmer_list} "
+        "--presets {params.presets} "
+        "-t 8 2> {log} && "
+        "cp {params.outdir}/final.contigs.fa {output.contigs}"
+
+
+rule quast_assembly_quality:
+    """使用QUAST评估组装质量"""
+    input:
+        contigs = "{results_dir}/assembly/{{sample}}/final.contigs.fa"
+    output:
+        report_dir = directory("{results_dir}/assembly/{{sample}}/quast_report/"),
+        stats = "{results_dir}/assembly/{{sample}}/assembly_stats.tsv"
+    conda:
+        "../envs/guide1.yaml"
+    log:
+        "{logs_dir}/quast/{sample}.log"
+    shell:
+        "quast.py {input.contigs} "
+        "-o {output.report_dir} "
+        "-t 8 2> {log}"
+
+
+rule metabat2_binning:
+    """使用MetaBAT2进行分箱"""
+    input:
+        contigs = "{results_dir}/assembly/{{sample}}/final.contigs.fa",
+        bam = "{results_dir}/assembly/{{sample}}/depth.txt"
+    output:
+        bins_dir = directory("{results_dir}/binning/{{sample}}/bins/"),
+        markers = "{results_dir}/binning/{{sample}}/markers.tsv"
+    params:
+        min_contig_len = lambda w: config["reference_based"]["binning"]["min_contig_len"],
+        min_bin_size = lambda w: config["reference_based"]["binning"]["min_bin_size"]
+    conda:
+        "../envs/guide1.yaml"
+    log:
+        "{logs_dir}/metabat2/{sample}.log"
+    shell:
+        "jgi_summarize_bam_contig_depths --bamfiles {input.bam} --outputDepth {results_dir}/assembly/{{wildcards/sample}}/depth.txt 2>> {log} && "
+        "metabat2 -i {input.contigs} "
+        "-a {results_dir}/assembly/{{wildcards/sample}}/depth.txt "
+        "-o {params.outdir}/{wildcards.sample}_bin "
+        "--minContig {params.min_contig_len} "
+        "--maxP 95 --minS 60 --maxEdges 200 "
+        "-t 8 2>> {log}"
+
+
+rule maxbin2_binning:
+    """使用MaxBin2进行分箱（备选方案）"""
+    input:
+        contigs = "{results_dir}/assembly/{{sample}}/final.contigs.fa",
+        abundance = "{results_dir}/abundance/{{sample}}_abundance.txt"
+    output:
+        bins_dir = directory("{results_dir}/binning/{{sample}}/bins_maxbin/"),
+        markers = "{results_dir}/binning/{{sample}}/maxbin_markers.tsv"
+    params:
+        min_bin_size = lambda w: config["reference_based"]["binning"]["min_bin_size"]
+    conda:
+        "../envs/guide1.yaml"
+    log:
+        "{logs_dir}/maxbin2/{sample}.log"
+    shell:
+        "run_MaxBin.pl "
+        "-contig {input.contigs} "
+        "-abund {input.abundance} "
+        "-out {params.outdir}/{wildcards.sample}_bin "
+        "-min_contig_length {params.min_bin_size} "
+        "-thread 8 2> {log}"
+
+
+rule checkm2_quality:
+    """使用CheckM2评估MAGs质量"""
+    input:
+        bins_dir = "{results_dir}/binning/{{sample}}/bins/"
+    output:
+        quality_report = "{results_dir}/binning/{{sample}}/quality_report.tsv"
+    params:
+        min_completion = lambda w: config["reference_based"]["quality_assessment"]["min_completion"],
+        max_contamination = lambda w: config["reference_based"]["quality_assessment"]["max_contamination"]
+    conda:
+        "../envs/guide1.yaml"
+    log:
+        "{logs_dir}/checkm2/{sample}.log"
+    shell:
+        "checkm2 predict "
+        "--input {input.bins_dir} "
+        "--output-directory {results_dir}/binning/{wildcards.sample}/checkm2_output "
+        "--threads 8 -f {output.quality_report} 2> {log}"
+
+
+rule gtdbtk_taxonomy:
+    """使用GTDB-Tk进行MAGs物种注释"""
+    input:
+        bins_dir = "{results_dir}/binning/{{sample}}/bins/"
+    output:
+        taxonomy = "{results_dir}/taxonomy/{{sample}}/gtdb_taxonomy.tsv",
+        markers = "{results_dir}/taxonomy/{{sample}}/gtdb_markers.tar.gz"
+    params:
+        database = lambda w: config["reference_based"]["taxonomy"]["database"],
+        classification_level = lambda w: config["reference_based"]["taxonomy"]["classification_level"]
+    conda:
+        "../envs/guide1.yaml"
+    log:
+        "{logs_dir}/gtdbtk/{sample}.log"
+    shell:
+        "gtdbtk classify_wf "
+        "--genome_dir {input.bins_dir} "
+        "--out_dir {results_dir}/taxonomy/{wildcards.sample} "
+        "--cpus 8 "
+        "--force 2> {log} && "
+        "cp {results_dir}/taxonomy/{wildcards.sample}/gtdbtk.bac120.summary.tsv {output.taxonomy}"
+
+
+rule coverm_abundance:
+    """使用CoverM计算MAGs丰度"""
+    input:
+        bins_dir = "{results_dir}/binning/{{sample}}/bins/",
+        r1 = "{results_dir}/rrna_removed/{{sample}}_1_clean.fq.gz",
+        r2 = "{results_dir}/rrna_removed/{{sample}}_2_clean.fq.gz"
+    output:
+        abundance_table = "{results_dir}/abundance/{{sample}}/mags_abundance.tsv"
+    params:
+        min_coverage = lambda w: config["reference_based"]["abundance"]["min_coverage"],
+        normalization = lambda w: config["reference_based"]["abundance"]["normalization"]
+    conda:
+        "../envs/guide1.yaml"
+    log:
+        "{logs_dir}/coverm/{sample}.log"
+    shell:
+        "coverm genome "
+        "--genome-folder {input.bins_dir} "
+        "-1 {input.r1} -2 {input.r2} "
+        "--min-covered-fraction 0.7 "
+        "--output-file {output.abundance_table} "
+        "--normalize-by-genome-length "
+        "-t 8 2> {log}"
+
+
+rule import_user_mags:
+    """导入用户提供的MAGs（用于从外部导入宏基因组数据）"""
+    input:
+        mags_dir = config["reference_based"]["user_mags"]["input_dir"]
+    output:
+        processed_dir = directory("{results_dir}/user_mags/")
+    shell:
+        "mkdir -p {output.processed_dir} && "
+        "cp -r {input.mags_dir}/* {output.processed_dir}/"
