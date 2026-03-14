@@ -30,8 +30,8 @@ rule fastp_trim:
         html = "results/trimmed/{sample}_fastp.html",
         json = "results/trimmed/{sample}_fastp.json"
     params:
-        quality_cutoff = lambda w: config["qc"]["min_quality"],
-        length_cutoff = lambda w: config["qc"]["min_length"]
+        quality = lambda w: config["qc"]["min_quality"],
+        length = lambda w: config["qc"]["min_length"]
     conda:
         "../envs/qc.yaml"
     log:
@@ -40,8 +40,8 @@ rule fastp_trim:
         "fastp -i {input.r1} -I {input.r2} "
         "-o {output.r1_trimmed} -O {output.r2_trimmed} "
         "--html {output.html} --json {output.json} "
-        "--quality_cutoff {params.quality_cutoff} "
-        "--length_cutoff {params.length_cutoff} "
+        "-q {params.quality} "
+        "-l {params.length} "
         "--detect_adapter_for_pe "
         "2> {log}"
 
