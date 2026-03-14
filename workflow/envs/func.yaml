@@ -1,0 +1,36 @@
+# Func模块环境 - 物种功能关联分析模块
+# 功能注释使用DIAMOND比对eggNOG/KEGG/COG数据库，Salmon进行定量分析
+name: func-env
+channels:
+  - bioconda
+  - conda-forge
+  - defaults
+dependencies:
+  # 定量工具
+  - salmon=1.11.4
+
+  # 比对工具
+  - diamond=2.1.24
+
+  # 功能注释
+  - eggnog-mapper=2.1.13
+
+  # 基因预测
+  - prodigal=2.6.3
+
+  # 序列聚类去冗余
+  - cd-hit=4.8.1
+
+  # 序列处理
+  - muscle=5.1
+  - hmmer=3.4
+
+  # Python和R依赖
+  - python=3.10
+  - pandas=2.2.0
+  - numpy=2.0.0
+  - biopython=1.83
+  - r-base=4.4.1
+  - r-tidyverse=2.0.0
+  - r-dplyr=1.1.4
+  - r-ggplot2=3.5.1

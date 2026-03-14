@@ -1,0 +1,13 @@
+# DeRibo模块环境 - 智能级联去非靶标模块
+# 使用SortMeRNA基于数据库进行rRNA去除，随后使用RiboDetector进行二次筛查
+name: deribo-env
+channels:
+  - bioconda
+  - conda-forge
+  - defaults
+dependencies:
+  - sortmerna=4.3.7
+  - ribodetector=0.3.3
+  - python=3.10
+  - pandas=2.2.0
+  - numpy=2.0.0
