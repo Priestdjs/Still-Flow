@@ -1,5 +1,5 @@
 # guide1模块环境 - 含参组装模块
-# 支持用户导入宏基因组数据，进行组装、分箱得到MAGs，回贴转录组数据
+# 核心目标：宏基因组组装 -> 分箱 -> 丰度计算
 name: guide1-env
 channels:
   - bioconda
@@ -7,32 +7,28 @@ channels:
   - defaults
 dependencies:
   # 宏基因组组装
-  - megahit=1.2.9
-  - metaspades=3.15.5
-  - spades=3.15.5
-  - quast=5.3.0
+  - megahit
+
+  # 组装质量评估
+  - quast
 
   # 分箱工具
-  - metabat2=2.18
-  - maxbin2=2.0.1
-  - concoct=1.1.0
+  - metabat2
+  - maxbin2
 
-  # 分箱质量评估
-  - checkm-genome=1.2.2
-  - checkm2=1.1.0
+  # MAG质量评估
+  - checkm2
 
-  # MAG物种注释
-  - gtdbtk=2.6.1
-  - pplacer=1.1.20
-  - hmmER=3.4
+  # 物种注释
+  - gtdbtk
 
   # 丰度计算
-  - coverm=0.7.0
-  - samtools=1.21
-  - bwa=0.7.18
+  - coverm
+  - samtools
+  - bwa
 
-  # Python依赖
-  - python=3.10
-  - pandas=2.2.0
-  - numpy=2.0.0
-  - matplotlib=3.9.0
+  # Python和基础工具
+  - python
+  - pip
+  - numpy
+  - pandas

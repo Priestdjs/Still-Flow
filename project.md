@@ -33,18 +33,17 @@ rna_seq_analysis/
 
 ### 1. QC模块 (质量控制)
 - FastQC：原始数据质量评估
-- fastp：质量过滤、接头去除
+- fastp：质量过滤、接头去除（自动检测接头序列）
 - MultiQC：汇总报告生成
 
 ### 2. DeRibo模块 (rRNA去除)
-- SortMeRNA：基于数据库去除rRNA
-- RiboDetector：机器学习二次筛查残留rRNA
+- bowtie2：比对到 rRNA 数据库，保留未命中 reads
 
 ### 3. Guide0模块 (非参组装) - 当前启用
-- BBNorm：覆盖度归一化
-- MEGAHIT/metaSPAdes：宏转录组组装
+- MEGAHIT：宏转录组组装
 - Prodigal：基因预测
-- EvidentialGene + CD-HIT：去冗余，构建泛基因集
+- CD-HIT：样本水平去冗余 + 泛基因集聚类
+- 自定义脚本 merge_pangenome.py：合并多样本，构建泛基因集
 
 ### 4. Guide1模块 (含参组装) - 当前禁用
 - MEGAHIT：宏基因组组装
@@ -55,16 +54,17 @@ rna_seq_analysis/
 
 ### 5. Func模块 (功能注释)
 - Salmon：基因表达定量
-- eggNOG-mapper：COG/GO功能注释
-- DIAMOND：KEGG通路注释
-- 生成计数/TPM矩阵及功能丰度矩阵
+- eggNOG-mapper：COG/GO/KO 功能注释（KO 从 eggNOG KEGG_ko 列免费提取）
+- 生成基因计数/TPM矩阵及COG/GO/KO功能丰度矩阵
 
-### 6. Net模块 (生态网络分析)
-- FlashWeave：生态网络构建
-- 网络拓扑分析、关键物种识别
-- Louvain/Infomap模块检测
-- 因果推断（可选）
-- 可视化
+### 6. Net模块 (生态网络分析) — 策略一：功能共表达网络
+- Spearman 相关性建网（FDR 校正）
+- 功能特征向量提取（COG + GO + KO）
+- GraphSAGE 嵌入学习
+- UMAP 降维 + 聚类 → 功能模块发现
+- 功能富集分析 + 桥梁/枢纽基因识别
+- 网络拓扑统计 + 关键物种识别
+- 可视化（嵌入UMAP图 + 模块网络图 + 富集热图）
 
 ## 样本配置
 
@@ -77,93 +77,21 @@ rna_seq_analysis/
 - fastqc_raw/ - 原始数据质控报告
 - trimmed/ - 过滤后的数据
 - rrna_removed/ - 去rRNA后的数据
-- normalized/ - 归一化数据
 - assembly/ - 组装结果
-- genecatalog/ - 泛基因集和表达矩阵
-- annotation/ - 功能注释结果
-- network/ - 网络分析结果
+- gene_prediction/ - 基因预测结果
+- nr_genecatalog/ - 样本水平去冗余基因集
+- genecatalog/ - 泛基因集和表达矩阵（计数/TPM）
+- indices/ - 索引文件（bowtie2 rRNA索引、Salmon定量索引）
+- quantification/ - Salmon定量结果
+- annotation/eggnog/ - 功能注释结果（COG/GO/KO丰度矩阵）
+- network/ - 网络分析结果（共表达网络、GraphSAGE嵌入、功能模块、拓扑分析）
 
 ## 技术栈
 
 - 工作流引擎：Snakemake
 - 编程语言：Python + R
 - 包管理：Conda
-- 主要工具：FastQC, fastp, SortMeRNA, MEGAHIT, Prodigal, Salmon, eggNOG, DIAMOND, FlashWeave, GTDB-Tk, CheckM2 等
-
-## 开发规范
-
-### GitHub上传注意事项
-
-1. **不要提交大型二进制文件**
-   - 不要提交 `.snakemake/` 目录（conda环境）
-   - 不要提交 `results/` 目录
-   - 不要提交参考数据库（大文件）
-   - 在 `.gitignore` 中忽略这些目录
-
-2. **不要提交敏感信息**
-   - 不要提交包含真实样本数据的文件
-   - 不要在配置中硬编码绝对路径（使用相对路径或环境变量）
-
-3. **代码规范**
-   - 添加清晰的注释
-   - 保持代码风格一致
-   - README.md 要详细清晰
-
-### Git提交规范
-
-- 每完成一个功能模块后创建一次 commit
-- commit 信息要清晰描述完成的内容
-- 建议的提交时机：
-  - 完成 QC 模块后
-  - 完成 DeRibo 模块后
-  - 完成 Guide0/Guide1 模块后
-  - 完成 Func 模块后
-  - 完成 Net 模块后
-  - 完成配置文件调整后
-  - 完成脚本编写后
-
-### 脚本编写规范
-
-#### 开始编写前的准备
-
-1. **阅读环境文件**
-   - 每个模块有对应的环境配置文件（位于 `workflow/envs/`）
-   - 开始编写脚本前必须先阅读对应的环境文件
-   - 确认环境中已安装的工具有哪些
-
-2. **检查工具的适用性**
-   - 评估现有工具是否满足需求
-   - 兼顾稳定性和效率
-   - 如需更换工具，需同步更新环境文件
-
-#### 脚本编写原则
-
-1. **输入输出环环相扣**
-   - 前一个规则的输出是后一个规则的输入
-   - 确保每个模块的输出文件格式正确
-   - 检查文件路径和命名一致性
-
-2. **代码质量**
-   - 添加清晰的注释和文档字符串
-   - 错误处理要完善
-   - 日志输出要清晰
-   - 变量命名规范
-
-3. **一键运行**
-   - 确保整个流程可以通过 `snakemake -j 8` 一键运行
-   - 所有路径使用配置文件中的变量
-   - 处理好依赖关系和并行执行
-
-#### 模块对应关系
-
-| 模块 | 规则文件 | 环境文件 | 脚本目录 |
-|------|----------|----------|----------|
-| QC | qc.rules | qc.yaml | scripts/ |
-| DeRibo | deribo.rules | deribo.yaml | scripts/ |
-| Guide0 | guide0.rules | guide0.yaml | scripts/ |
-| Guide1 | guide1.rules | guide1.yaml | scripts/ |
-| Func | func.rules | func.yaml | scripts/ |
-| Net | net.rules | net.yaml | scripts/ |
+- 主要工具：FastQC, fastp, bowtie2, MEGAHIT, Prodigal, CD-HIT, Salmon, eggNOG-mapper, DIAMOND, Spearman, GraphSAGE, UMAP, PyTorch, GTDB-Tk, CheckM2 等
 
 ## 运行方法
 
@@ -188,3 +116,37 @@ snakemake -s workflow/snakefile qc_targets -j 1 --use-conda
 - 每个规则文件中已通过 `conda:` 字段指定所需环境
 - 但必须添加 `--use-conda` 参数才会真正激活 Conda 环境
 - 首次运行时会自动创建 Conda 环境（需要联网下载依赖）
+
+## 开发规范
+
+### GitHub上传注意事项
+
+1. **不要提交大型二进制文件**
+   - 不要提交 `.snakemake/` 目录（conda环境）
+   - 不要提交 `results/` 目录
+   - 不要提交参考数据库（大文件）
+   - 在 `.gitignore` 中忽略这些目录
+
+2. **不要提交敏感信息**
+   - 不要提交包含真实样本数据的文件
+   - 不要在配置中硬编码绝对路径（使用相对路径或环境变量）
+
+3. **代码规范**
+   - 添加清晰的注释
+   - 保持代码风格一致
+
+### Git提交规范
+
+- 每完成一个功能模块后创建一次 commit
+- commit 信息要清晰描述完成的内容
+
+### 模块对应关系
+
+| 模块 | 规则文件 | 环境文件 | 脚本目录 |
+|------|----------|----------|----------|
+| QC | qc.rules | qc.yaml | scripts/ |
+| DeRibo | deribo.rules | deribo.yaml | scripts/ |
+| Guide0 | guide0.rules | guide0.yaml | scripts/ |
+| Guide1 | guide1.rules | guide1.yaml | scripts/ |
+| Func | func.rules | func.yaml | scripts/ |
+| Net | net.rules | net.yaml | scripts/ |

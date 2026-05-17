@@ -1,160 +1,105 @@
-# Func模块规则 - 物种功能关联分析模块
-# 功能注释使用DIAMOND/eggNOG，Salmon进行定量分析
+# Func模块规则 - 功能注释与定量分析模块
+# 使用Salmon进行定量，DIAMOND/eggNOG进行功能注释
+# Salmon 路径从 snakefile 中的变量获取，实现配置化
 
 rule salmon_index:
     """为泛基因集构建Salmon索引"""
     input:
-        pangenome_nt = "{results_dir}/genecatalog/pangenome.ffn"
+        pangenome_nt = "results/genecatalog/pangenome.ffn"
     output:
-        index_dir = directory("{results_dir}/indices/salmon/")
-    conda:
-        "../envs/func.yaml"
+        index_dir = directory("results/indices/salmon/")
+    params:
+        salmon_bin = SALMON_BIN
     log:
-        "{logs_dir}/salmon/index.log"
+        "logs/salmon/index.log"
     shell:
-        "salmon index "
-        "-t {input.pangenome_nt} "
-        "-i {output.index_dir} "
-        "-k 31 "
-        "--type quasi "
-        "-p 8 2> {log}"
+        "{params.salmon_bin} index -t {input.pangenome_nt} -i {output.index_dir} "
+        "-k 31 -p 8 2> {log}"
 
 
 rule salmon_quantify:
     """使用Salmon进行基因表达定量"""
     input:
-        r1 = "{results_dir}/rrna_removed/{{sample}}_1_clean.fq.gz",
-        r2 = "{results_dir}/rrna_removed/{{sample}}_2_clean.fq.gz",
-        index_dir = "{results_dir}/indices/salmon/"
+        r1 = "results/rrna_removed/{sample}_1_clean.fq.gz",
+        r2 = "results/rrna_removed/{sample}_2_clean.fq.gz",
+        index_dir = "results/indices/salmon/"
     output:
-        quant_file = "{results_dir}/quantification/{{sample}}/quant.sf",
-        quant_dir = directory("{results_dir}/quantification/{{sample}}/")
+        quant_file = "results/quantification/{sample}/quant.sf"
     params:
-        validate = "--validateMappings" if config["non_reference"]["quantification"]["validate_mappings"] else ""
-    conda:
-        "../envs/func.yaml"
+        outdir = "results/quantification/{sample}/",
+        salmon_bin = SALMON_BIN
     log:
-        "{logs_dir}/salmon/{sample}.log"
+        "logs/salmon/{sample}.log"
     shell:
-        "salmon quant "
-        "-i {input.index_dir} "
-        "-l A "
-        "-1 {input.r1} "
-        "-2 {input.r2} "
-        "-o {output.quant_dir} "
-        "{params.validate} "
-        "--gcBias "
-        "-p 8 2> {log}"
-
-
-rule eggnog_annotation:
-    """使用eggNOG-mapper进行功能注释"""
-    input:
-        pangenome_aa = "{results_dir}/genecatalog/pangenome.aa"
-    output:
-        annotations = "{results_dir}/annotation/eggnog/pangenome_annotations.tsv"
-    params:
-        db_dir = config["references"]["functional"]["eggnog_db"]
-    conda:
-        "../envs/func.yaml"
-    log:
-        "{logs_dir}/eggnog/annotation.log"
-    shell:
-        "emapper.py "
-        "-i {input.pangenome_aa} "
-        "--output {results_dir}/annotation/eggnog/pangenome "
-        "-m diamond "
-        "--cpu 8 "
-        "--data_dir {params.db_dir} "
-        "--annotate_hits_table {output.annotations} "
-        "2> {log}"
-
-
-rule diamond_kegg_annotation:
-    """使用DIAMOND进行KEGG功能注释"""
-    input:
-        pangenome_aa = "{results_dir}/genecatalog/pangenome.aa"
-    output:
-        kegg_annotations = "{results_dir}/annotation/kegg/pangenome_kegg.tsv"
-    params:
-        db = config["references"]["functional"]["kegg_db"]
-    conda:
-        "../envs/func.yaml"
-    log:
-        "{logs_dir}/diamond/kegg.log"
-    shell:
-        "diamond blastp "
-        "--db {params.db} "
-        "--query {input.pangenome_aa} "
-        "--out {output.kegg_annotations} "
-        "--outfmt 6 qseqid sseqid pident length qcovhsp scovhsp evalue bitscore "
-        "--max-target-seqs 1 "
-        "--threads 8 2> {log}"
+        "{params.salmon_bin} quant -i {input.index_dir} -l A "
+        "-1 {input.r1} -2 {input.r2} "
+        "-o {params.outdir} --minAssignedFrags 1 --gcBias -p 8 2> {log}"
 
 
 rule generate_count_matrix:
     """生成基因计数矩阵"""
     input:
-        expand("{results_dir}/quantification/{sample}/quant.sf", sample=config["samples"])
+        expand("results/quantification/{sample}/quant.sf", sample=config["samples"])
     output:
-        count_matrix = "{results_dir}/genecatalog/gene_count_matrix.tsv"
-    conda:
-        "../envs/func.yaml"
-    script:
-        "../../scripts/generate_count_matrix.py"
+        count_matrix = "results/genecatalog/gene_count_matrix.tsv"
+    params:
+        samples = ",".join(config["samples"])
+    shell:
+        "PYTHONPATH=/home/heaven/rna python /home/heaven/rna/scripts/generate_count_matrix.py {params.samples} results {output.count_matrix}"
 
 
 rule generate_tpm_matrix:
     """生成TPM丰度矩阵"""
     input:
-        expand("{results_dir}/quantification/{sample}/quant.sf", sample=config["samples"])
+        expand("results/quantification/{sample}/quant.sf", sample=config["samples"])
     output:
-        tpm_matrix = "{results_dir}/genecatalog/gene_tpm_matrix.tsv"
-    conda:
-        "../envs/func.yaml"
-    script:
-        "../../scripts/generate_tpm_matrix.py"
+        tpm_matrix = "results/genecatalog/gene_tpm_matrix.tsv"
+    params:
+        samples = ",".join(config["samples"])
+    shell:
+        "PYTHONPATH=/home/heaven/rna python /home/heaven/rna/scripts/generate_tpm_matrix.py {params.samples} results {output.tpm_matrix}"
 
 
 rule filter_low_abundance:
     """过滤低丰度基因"""
     input:
-        count_matrix = "{results_dir}/genecatalog/gene_count_matrix.tsv",
-        tpm_matrix = "{results_dir}/genecatalog/gene_tpm_matrix.tsv"
+        count_matrix = "results/genecatalog/gene_count_matrix.tsv",
+        tpm_matrix = "results/genecatalog/gene_tpm_matrix.tsv"
     output:
-        filtered_count = "{results_dir}/genecatalog/gene_count_matrix_filtered.tsv",
-        filtered_tpm = "{results_dir}/genecatalog/gene_tpm_matrix_filtered.tsv"
+        filtered_count = "results/genecatalog/gene_count_matrix_filtered.tsv",
+        filtered_tpm = "results/genecatalog/gene_tpm_matrix_filtered.tsv"
     params:
         min_tpm = lambda w: config["non_reference"]["quantification"]["min_tpm"],
         min_counts = lambda w: config["non_reference"]["quantification"]["min_counts"]
-    conda:
-        "../envs/func.yaml"
-    script:
-        "../../scripts/filter_low_abundance.py"
+    shell:
+        "PYTHONPATH=/home/heaven/rna python /home/heaven/rna/scripts/filter_low_abundance.py "
+        "{input.count_matrix} {input.tpm_matrix} "
+        "{params.min_tpm} {params.min_counts} "
+        "{output.filtered_count} {output.filtered_tpm}"
+
+
+rule generate_cog_abundance:
+    """生成COG丰度矩阵 (需要先运行eggNOG注释)"""
+    input:
+        tpm_matrix = "results/genecatalog/gene_tpm_matrix_filtered.tsv",
+        eggnog_annot = "results/annotation/eggnog/pangenome_annotations.tsv"
+    output:
+        cog_abundance = "results/annotation/eggnog/cog_abundance_matrix.tsv",
+        go_abundance = "results/annotation/eggnog/go_abundance_matrix.tsv"
+    shell:
+        "PYTHONPATH=/home/heaven/rna python scripts/generate_gene_abundance.py "
+        "{input.tpm_matrix} {input.eggnog_annot} "
+        "{output.cog_abundance} {output.go_abundance}"
 
 
 rule generate_ko_abundance:
-    """基于KEGG注释生成KO丰度矩阵"""
+    """从 eggNOG 注释提取 KO 并生成 KO 丰度矩阵"""
     input:
-        tpm_matrix = "{results_dir}/genecatalog/gene_tpm_matrix_filtered.tsv",
-        kegg_annotations = "{results_dir}/annotation/kegg/pangenome_kegg.tsv"
+        tpm_matrix = "results/genecatalog/gene_tpm_matrix_filtered.tsv",
+        eggnog_annot = "results/annotation/eggnog/pangenome_annotations.tsv"
     output:
-        ko_abundance = "{results_dir}/annotation/kegg/ko_abundance_matrix.tsv"
-    conda:
-        "../envs/func.yaml"
-    script:
-        "../../scripts/generate_ko_abundance.py"
-
-
-rule generate_gene_abundance:
-    """基于eggNOG注释生成基因功能丰度矩阵"""
-    input:
-        tpm_matrix = "{results_dir}/genecatalog/gene_tpm_matrix_filtered.tsv",
-        eggnog_annotations = "{results_dir}/annotation/eggnog/pangenome_annotations.tsv"
-    output:
-        cog_abundance = "{results_dir}/annotation/eggnog/cog_abundance_matrix.tsv",
-        go_abundance = "{results_dir}/annotation/eggnog/go_abundance_matrix.tsv"
-    conda:
-        "../envs/func.yaml"
-    script:
-        "../../scripts/generate_gene_abundance.py"
+        ko_abundance = "results/annotation/eggnog/ko_abundance_matrix.tsv"
+    shell:
+        "PYTHONPATH=/home/heaven/rna python scripts/generate_ko_abundance.py "
+        "{input.tpm_matrix} {input.eggnog_annot} "
+        "{output.ko_abundance}"

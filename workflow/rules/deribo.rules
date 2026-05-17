@@ -1,87 +1,58 @@
-# DeRibo模块规则 - 智能级联去非靶标模块
-# 使用SortMeRNA进行rRNA去除，随后使用RiboDetector进行二次筛查
+# DeRibo模块规则 - 使用bowtie2去rRNA
+# 第一层：bowtie2基于数据库比对去除rRNA
 
-rule sortmerna_index:
-    """为SortMeRNA创建rRNA数据库索引"""
+rule bowtie2_index:
+    """构建bowtie2 rRNA数据库索引"""
     input:
-        fasta = config["references"]["rrna"]["rna_fasta"]
+        db = "references/rrna/smr_v4.3_default_db.fasta"
     output:
-        index = directory("{references_dir}/rrna/sortmerna/index")
+        index = directory("results/indices/rrna_db")
     conda:
         "../envs/deribo.yaml"
     log:
-        "{logs_dir}/sortmerna/index.log"
+        "logs/bowtie2/index.log"
     shell:
         "mkdir -p {output.index} && "
-        "sortmerna --ref {input.fasta},{output.index}/rna "
-        "--idx-dir {output.index} "
-        "-v 2> {log}"
+        "bowtie2-build --large-index {input.db} {output.index}/rrna 2> {log}"
 
 
-rule sortmerna_filter:
-    """使用SortMeRNA去除rRNA序列"""
+rule bowtie2_filter:
+    """使用bowtie2过滤rRNA reads (双端模式，保持配对)"""
     input:
-        r1 = "{results_dir}/trimmed/{{sample}}_1_trimmed.fq.gz",
-        r2 = "{results_dir}/trimmed/{{sample}}_2_trimmed.fq.gz",
-        index = directory(config["references"]["rrna"]["sortmerna_index"])
+        r1 = "results/trimmed/{sample}_1_trimmed.fq.gz",
+        r2 = "results/trimmed/{sample}_2_trimmed.fq.gz",
+        index = "results/indices/rrna_db"
     output:
-        r1_micro = "{results_dir}/rrna_removed/{{sample}}_sortmerna_1.fq.gz",
-        r2_micro = "{results_dir}/rrna_removed/{{sample}}_sortmerna_2.fq.gz",
-        r1_rRNA = "{results_dir}/rrna_removed/{{sample}}_rRNA_1.fq.gz",
-        r2_rRNA = "{results_dir}/rrna_removed/{{sample}}_rRNA_2.fq.gz",
-        log = "{results_dir}/rrna_removed/{{sample}}_sortmerna.log"
+        r1_clean = "results/rrna_removed/{sample}_1_clean.fq.gz",
+        r2_clean = "results/rrna_removed/{sample}_2_clean.fq.gz"
     params:
-        index_prefix = lambda w, input: input.index
+        idx = "results/indices/rrna_db/rrna",
+        unaligned_prefix = "results/rrna_removed/{sample}_clean"
     conda:
         "../envs/deribo.yaml"
     log:
-        "{logs_dir}/sortmerna/{sample}.log"
+        "logs/bowtie2/{sample}.log"
     shell:
-        "sortmerna --ref {params.index_prefix}/rna,"
-        "--workdir /tmp/sortmerna_{wildcards.sample} "
-        "-1 {input.r1} -2 {input.r2} "
-        "--aligned {results_dir}/rrna_removed/{wildcards.sample}_rRNA "
-        "--other {results_dir}/rrna_removed/{wildcards.sample}_sortmerna "
-        "--paired_in <both> --threads 8 -v 2> {log} && "
-        "mv {results_dir}/rrna_removed/{wildcards.sample}_sortmerna.fq.1.gz {output.r1_micro} && "
-        "mv {results_dir}/rrna_removed/{wildcards.sample}_sortmerna.fq.2.gz {output.r2_micro} && "
-        "mv {results_dir}/rrna_removed/{wildcards.sample}_rRNA.fq.1.gz {output.r1_rRNA} && "
-        "mv {results_dir}/rrna_removed/{wildcards.sample}_rRNA.fq.2.gz {output.r2_rRNA}"
-
-
-rule ribodetector:
-    """使用RiboDetector进行二次rRNA筛查"""
-    input:
-        r1 = "{results_dir}/rrna_removed/{{sample}}_sortmerna_1.fq.gz",
-        r2 = "{results_dir}/rrna_removed/{{sample}}_sortmerna_2.fq.gz"
-    output:
-        r1_clean = "{results_dir}/rrna_removed/{{sample}}_1_clean.fq.gz",
-        r2_clean = "{results_dir}/rrna_removed/{{sample}}_2_clean.fq.gz",
-        log = "{results_dir}/rrna_removed/{{sample}}_ribodetector.log"
-    params:
-        threshold = lambda w: config["rrna_removal"]["similarity_threshold"],
-        chunk_size = lambda w: config["rrna_removal"]["chunk_size"]
-    conda:
-        "../envs/deribo.yaml"
-    log:
-        "{logs_dir}/ribodetector/{sample}.log"
-    shell:
-        "ribodetector -i {input.r1} {input.r2} "
-        "-e 8 "
-        "-o {output.r1_clean} {output.r2_clean} "
-        "--len {params.chunk_size} "
-        "2> {log}"
+        # 双端模式: -1 -2 保持配对, --un-conc-gz 输出未比对到的配对reads
+        "bowtie2 -x {params.idx} -1 {input.r1} -2 {input.r2} -p 8 "
+        "--un-conc-gz {params.unaligned_prefix} "
+        "> /dev/null 2>> {log} && "
+        "mv {params.unaligned_prefix}.1 {output.r1_clean} && "
+        "mv {params.unaligned_prefix}.2 {output.r2_clean}"
 
 
 rule deribo_summary:
-    """生成去rRNA摘要统计"""
+    """生成去rRNA摘要统计 - 使用Python脚本"""
     input:
-        expand("{{results_dir}}/rrna_removed/{sample}_ribodetector.log", sample=config["samples"])
+        expand("results/rrna_removed/{sample}_1_clean.fq.gz",
+               sample=config["samples"])
     output:
-        "{results_dir}/rrna_removed/summary.tsv"
+        "results/rrna_removed/summary.tsv"
+    params:
+        samples = ",".join(config["samples"]),
+        results_dir = "results"
+    conda:
+        "../envs/deribo.yaml"
     shell:
-        "echo 'sample\ttotal_reads\trRNA_reads\tnon_rRNA_reads' > {output} && "
-        "for sample in {config[samples]}; do "
-        "total=$(zcat {results_dir}/trimmed/${{sample}}_1_trimmed.fq.gz | wc -l); "
-        "echo -e \"${{sample}}\\t${{total}}\\t0\\t${{total}}\" >> {output}; "
-        "done"
+        "python scripts/generate_deribo_summary.py "
+        "{params.samples} {params.results_dir} {output}"

@@ -1,153 +1,169 @@
-# Net模块规则 - 生态网络与机制解析模块
-# 使用FlashWeave进行生态网络构建，结合因果推断策略进行机制解析
+# ============================================================
+# Net模块 — 功能共表达网络的群落组织原理解析（策略一）
+# ============================================================
+# 流程:
+#   1. prepare_network_input:  表达矩阵加载 + 过滤 + 标准化
+#   2. build_coexpression:     共表达网络 (Spearman 相关 + FDR)
+#   3. build_functional_graph: 功能特征向量 + GraphSAGE 嵌入
+#   4. discover_modules:       嵌入聚类 → 功能模块
+#   5. analyze_modules:        模块富集 + 桥梁/枢纽基因
+#   6. visualize_modules:      嵌入空间图 + 模块网络图 + 富集热图
+#
+# 依赖: func 模块 (TPM 矩阵 + eggNOG 注释, KO 从 eggNOG 内部提取)
+# ============================================================
 
+
+# ── Rule 1: 数据准备 ──────────────────────────────────────
 rule prepare_network_input:
-    """准备网络构建的输入数据"""
+    """加载表达矩阵, 低丰度过滤, Robust Z-score 标准化, 时间点聚合"""
     input:
-        species_abundance = "{results_dir}/species_abundance/species_abundance_matrix.tsv",
-        gene_abundance = "{results_dir}/genecatalog/gene_tpm_matrix_filtered.tsv"
+        tpm      = f"{RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv",
+        metadata = f"{RESULTS_DIR}/../data/metadata.csv",
     output:
-        combined_matrix = "{results_dir}/network/combined_abundance_matrix.tsv"
-    conda:
-        "../envs/net.yaml"
-    script:
-        "../../scripts/prepare_network_input.py"
-
-
-rule flashweave_network:
-    """使用FlashWeave构建生态网络"""
-    input:
-        abundance_matrix = "{results_dir}/network/combined_abundance_matrix.tsv"
-    output:
-        network_file = "{results_dir}/network/flashweave_network.gml",
-        stats_file = "{results_dir}/network/network_stats.tsv"
+        species_table = f"{RESULTS_DIR}/network/species_table_filtered.tsv",
+        species_norm  = f"{RESULTS_DIR}/network/species_table_norm.tsv",
     params:
-        sensitive = True,
-        max_neighbors = -1,
-        min_correlation = 0.1,
-        fdr_correction = True
+        min_tpm       = lambda w: config.get("network_analysis", {}).get("preprocessing", {}).get("min_tpm", 10.0),
+        max_zero_frac = lambda w: config.get("network_analysis", {}).get("preprocessing", {}).get("max_zero_frac", 0.5),
     conda:
         "../envs/net.yaml"
-    log:
-        "{logs_dir}/flashweave/network.log"
+    log:  f"{LOGS_DIR}/network/prepare.log"
     shell:
-        "flashweave {input.abundance_matrix} "
-        "{output.network_file} "
-        "--sensitive "
-        "--max_neighbors -1 "
-        "--min_corr {params.min_correlation} "
-        "--fdr {params.fdr_correction} "
-        "--threads 8 2> {log}"
+        "python scripts/prepare_network_input.py "
+        "--tpm {input.tpm} --metadata {input.metadata} "
+        "--output {output.species_table} "
+        "--min_tpm {params.min_tpm} --max_zero_frac {params.max_zero_frac} "
+        "2> {log}"
 
 
-rule network_topology_analysis:
-    """网络拓扑分析"""
+# ── Rule 2: 共表达网络 ────────────────────────────────────
+rule build_coexpression_network:
+    """Spearman 相关共表达网络 (FDR 校正, |r| > 阈值)"""
     input:
-        network_file = "{results_dir}/network/flashweave_network.gml"
+        species_norm  = f"{RESULTS_DIR}/network/species_table_norm.tsv",
     output:
-        topology_stats = "{results_dir}/network/topology_analysis.tsv",
-        degree_distribution = "{results_dir}/network/degree_distribution.tsv"
-    conda:
-        "../envs/net.yaml"
-    script:
-        "../../scripts/network_topology_analysis.py"
-
-
-rule identify_key_species:
-    """识别关键物种（Keystone species）"""
-    input:
-        network_file = "{results_dir}/network/flashweave_network.gml"
-    output:
-        keystone_species = "{results_dir}/network/keystone_species.tsv"
-    conda:
-        "../envs/net.yaml"
-    script:
-        "../../scripts/identify_keystone_species.py"
-
-
-rule causal_inference:
-    """因果推断分析"""
-    input:
-        abundance_matrix = "{results_dir}/network/combined_abundance_matrix.tsv",
-        network_file = "{results_dir}/network/flashweave_network.gml"
-    output:
-        causal_graph = "{results_dir}/network/causal_inference/graph.causal",
-        causal_pairs = "{results_dir}/network/causal_inference/causal_pairs.tsv"
-    conda:
-        "../envs/net.yaml"
-    script:
-        "../../scripts/causal_inference.py"
-
-
-rule correlation_network:
-    """构建相关性网络（备选方案）"""
-    input:
-        abundance_matrix = "{results_dir}/network/combined_abundance_matrix.tsv"
-    output:
-        corr_network = "{results_dir}/network/correlation_network.gml",
-        corr_matrix = "{results_dir}/network/correlation_matrix.tsv"
+        adj_matrix    = f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
+        network_gml   = f"{RESULTS_DIR}/network/correlation_network.gml",
+        network_stats = f"{RESULTS_DIR}/network/network_stats.tsv",
     params:
-        method = "spearman",
-        threshold = 0.6,
-        pvalue_threshold = 0.05
+        r_threshold = lambda w: config.get("network_analysis", {}).get("network", {}).get("correlation_threshold", 0.6),
     conda:
         "../envs/net.yaml"
-    script:
-        "../../scripts/build_correlation_network.py"
+    log:  f"{LOGS_DIR}/network/coexpression.log"
+    shell:
+        "python scripts/build_network.py "
+        "--species_table {RESULTS_DIR}/network/species_table_filtered.tsv "
+        "--species_norm {input.species_norm} "
+        "--metadata {RESULTS_DIR}/../data/metadata.csv "
+        "--tpm_raw {RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv "
+        "--out_dir {RESULTS_DIR}/network "
+        "--window_size 999 --r_threshold {params.r_threshold} "
+        "2> {log}"
 
 
-rule co_occurrence_network:
-    """构建共丰度网络"""
+# ── Rule 3: 功能图嵌入 ────────────────────────────────────
+rule build_functional_graph:
+    """功能特征向量 + GraphSAGE 嵌入学习 (COG + GO + KO 从 eggNOG 提取)"""
     input:
-        abundance_matrix = "{results_dir}/species_abundance/species_abundance_matrix.tsv"
+        species_table = f"{RESULTS_DIR}/network/species_table_filtered.tsv",
+        adj_matrix    = f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
+        eggnog        = f"{RESULTS_DIR}/annotation/eggnog/pangenome_annotations.tsv",
     output:
-        cooccurrence_network = "{results_dir}/network/cooccurrence_network.gml"
-    conda:
-        "../envs/net.yaml"
-    script:
-        "../../scripts/build_cooccurrence_network.py"
-
-
-rule network_visualization:
-    """网络可视化"""
-    input:
-        network_file = "{results_dir}/network/flashweave_network.gml",
-        keystone_species = "{results_dir}/network/keystone_species.tsv"
-    output:
-        network_plot = "{results_dir}/network/figures/network_visualization.pdf",
-        heatmap_plot = "{results_dir}/network/figures/heatmap.pdf"
+        functional_features = f"{RESULTS_DIR}/network/functional_features.tsv",
+        graphsage_embeddings= f"{RESULTS_DIR}/network/graphsage_embeddings.tsv",
     params:
-        layout = "force-directed",
-        figsize = (12, 10),
-        dpi = 300
+        embedding_dim = lambda w: config.get("network_analysis", {}).get("graphsage", {}).get("embedding_dim", 32),
+        epochs        = lambda w: config.get("network_analysis", {}).get("graphsage", {}).get("epochs", 200),
     conda:
         "../envs/net.yaml"
-    script:
-        "../../scripts/network_visualization.R"
+    log:  f"{LOGS_DIR}/network/graphsage.log"
+    shell:
+        "python scripts/build_functional_graph.py "
+        "--eggnog {input.eggnog} "
+        "--species_list {input.species_table} "
+        "--adj_matrix {input.adj_matrix} "
+        "--out_dir {RESULTS_DIR}/network "
+        "--embedding_dim {params.embedding_dim} "
+        "--epochs {params.epochs} "
+        "2> {log}"
 
 
-rule module_detection:
-    """网络模块检测"""
+# ── Rule 4: 功能模块发现 ──────────────────────────────────
+rule discover_functional_modules:
+    """UMAP 降维 + 聚类 → 功能模块 + 功能富集 + 桥梁/枢纽基因"""
     input:
-        network_file = "{results_dir}/network/flashweave_network.gml"
+        embeddings    = f"{RESULTS_DIR}/network/graphsage_embeddings.tsv",
+        adj_matrix    = f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
+        func_features = f"{RESULTS_DIR}/network/functional_features.tsv",
     output:
-        modules = "{results_dir}/network/modules/modules.tsv",
-        module_enrichment = "{results_dir}/network/modules/module_enrichment.tsv"
+        module_assignments = f"{RESULTS_DIR}/network/functional_modules/module_assignments.tsv",
+        module_enrichment  = f"{RESULTS_DIR}/network/functional_modules/module_enrichment.tsv",
+        bridge_genes       = f"{RESULTS_DIR}/network/functional_modules/bridge_genes.tsv",
+        hub_genes          = f"{RESULTS_DIR}/network/functional_modules/hub_genes.tsv",
+        umap_coords        = f"{RESULTS_DIR}/network/functional_modules/umap_coords.tsv",
+    params:
+        n_modules_flag = lambda w: "" if config.get("network_analysis", {}).get("modules", {}).get("n_modules", "auto") == "auto" else f"--n_modules {int(config['network_analysis']['modules']['n_modules'])}",
     conda:
         "../envs/net.yaml"
-    script:
-        "../../scripts/module_detection.py"
+    log:  f"{LOGS_DIR}/network/modules.log"
+    shell:
+        "python scripts/module_detection.py "
+        "--embeddings {input.embeddings} "
+        "--adj_matrix {input.adj_matrix} "
+        "--functional_features {input.func_features} "
+        "--out_dir {RESULTS_DIR}/network "
+        "{params.n_modules_flag} "
+        "2> {log}"
 
 
-rule integration_analysis:
-    """整合分析 - 宿主-微生物关联分析"""
+# ── Rule 5: 模块拓扑分析 ──────────────────────────────────
+rule analyze_module_topology:
+    """功能模块摘要 + 网络拓扑统计 + 关键基因汇总"""
     input:
-        host_counts = "{results_dir}/host/host_gene_count_matrix.tsv",
-        micro_abundance = "{results_dir}/species_abundance/species_abundance_matrix.tsv"
+        module_assignments = f"{RESULTS_DIR}/network/functional_modules/module_assignments.tsv",
+        module_enrichment  = f"{RESULTS_DIR}/network/functional_modules/module_enrichment.tsv",
+        bridge_genes       = f"{RESULTS_DIR}/network/functional_modules/bridge_genes.tsv",
+        hub_genes          = f"{RESULTS_DIR}/network/functional_modules/hub_genes.tsv",
+        adj_matrix         = f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
     output:
-        correlation_results = "{results_dir}/integration/host_micro_correlation.tsv",
-        network_plot = "{results_dir}/integration/host_micro_network.pdf"
+        module_summary     = f"{RESULTS_DIR}/network/module_summary.tsv",
+        topology_analysis  = f"{RESULTS_DIR}/network/topology_analysis.tsv",
+        degree_distribution= f"{RESULTS_DIR}/network/degree_distribution.tsv",
+        keystone_species   = f"{RESULTS_DIR}/network/keystone_species.tsv",
     conda:
         "../envs/net.yaml"
-    script:
-        "../../scripts/integration_analysis.R"
+    log:  f"{LOGS_DIR}/network/topology.log"
+    shell:
+        "python scripts/network_topology_analysis.py "
+        "--module_assignments {input.module_assignments} "
+        "--enrichment {input.module_enrichment} "
+        "--bridge_genes {input.bridge_genes} "
+        "--hub_genes {input.hub_genes} "
+        "--adj_matrix {input.adj_matrix} "
+        "--out_dir {RESULTS_DIR}/network "
+        "2> {log}"
+
+
+# ── Rule 6: 可视化 ────────────────────────────────────────
+rule visualize_modules:
+    """嵌入空间 UMAP 图 + 模块网络图 + 富集热图"""
+    input:
+        umap_coords        = f"{RESULTS_DIR}/network/functional_modules/umap_coords.tsv",
+        module_assignments = f"{RESULTS_DIR}/network/functional_modules/module_assignments.tsv",
+        module_enrichment  = f"{RESULTS_DIR}/network/functional_modules/module_enrichment.tsv",
+        adj_matrix         = f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
+    output:
+        embedding_umap     = f"{RESULTS_DIR}/network/figures/embedding_umap.pdf",
+        module_network     = f"{RESULTS_DIR}/network/figures/module_network.pdf",
+        enrichment_heatmap = f"{RESULTS_DIR}/network/figures/enrichment_heatmap.pdf",
+    conda:
+        "../envs/net.yaml"
+    log:  f"{LOGS_DIR}/network/visualize.log"
+    shell:
+        "python scripts/network_visualization.py "
+        "--umap_coords {input.umap_coords} "
+        "--module_assignments {input.module_assignments} "
+        "--enrichment {input.module_enrichment} "
+        "--adj_matrix {input.adj_matrix} "
+        "--out_dir {RESULTS_DIR}/network "
+        "2> {log}"

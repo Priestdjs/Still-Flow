@@ -1,279 +1,107 @@
-# 主配置文件 - 宏转录组分析流程
-# 包含6个模块的完整配置参数
+# ============================================
+# 宏转录组分析流程 - 主配置文件
+# ============================================
 
 # ============================================
 # 基础配置
 # ============================================
-samples: ["sample1", "sample2", "sample3"]
+samples: ["SRR6324907", "SRR6324957", "SRR6324912", "SRR6324971", "SRR6324965", "SRR6324897", "SRR6324890", "SRR6324942", "SRR6324970", "SRR6324910"]
 
-# 分析模式选择: "non_reference" (guide0), "reference_based" (guide1), "both"
+# 分析模式: "non_reference" (非参组装), "reference_based" (含参组装), "both"
 analysis:
   mode: "non_reference"
-  parallel_execution: true
 
-# 线程配置
-threads:
-  default: 8
-  assembly: 8
-  quantification: 8
-  binning: 8
-  annotation: 8
-  network: 8
-
-# 路径配置
+# 路径配置 (相对项目根目录)
 paths:
-  data_dir: "/home/heaven/rna_seq_analysis/data"
-  results_dir: "/home/heaven/rna_seq_analysis/results"
-  references_dir: "/home/heaven/rna_seq_analysis/references"
-  logs_dir: "/home/heaven/rna_seq_analysis/workflow/logs"
+  data_dir: "data"
+  results_dir: "results"
+  references_dir: "references"
+  logs_dir: "workflow/logs"
 
 # ============================================
-# QC模块配置 - 质控和预处理
+# QC模块 - 质控和预处理
 # ============================================
 qc:
-  # 接头序列
-  adapter: "TruSeq3-PE.fa"
-  # 质量阈值
-  min_quality: 20
-  # 最小读长
-  min_length: 36
-  # 质量控制工具
-  tools:
-    fastqc: true
-    fastp: true
-    multiqc: true
+  min_quality: 20      # Phred质量阈值 (Q20=1%错误率)
+  min_length: 50       # 最短读长 (bp), 低于此值的reads被丢弃
 
 # ============================================
-# DeRibo模块配置 - 智能级联去非靶标
+# DeRibo模块 - bowtie2去除rRNA
 # ============================================
 rrna_removal:
   enabled: true
-  # SortMeRNA参数
-  sortmerna:
-    enabled: true
-    db_path: "/home/heaven/rna_seq_analysis/references/rrna/sortmerna"
-    # RiboDetector参数
-  ribodetector:
-    enabled: true
-    similarity_threshold: 0.7
-    min_length: 50
-    chunk_size: 256
 
 # ============================================
-# guide0模块配置 - 非参组装
+# guide0模块 - 非参组装 (宏转录组de novo组装+基因预测+定量)
 # ============================================
 non_reference:
   enabled: true
-  data_type: "rna"
 
-  # BBNorm归一化参数
-  normalization:
-    target_depth: 50  # 目标覆盖度
-    min_depth: 5     # 最小覆盖度
-
-  # 组装参数
   assembly:
-    tool: "megahit"  # megahit, metaspades
     min_contig_length: 500
-    kmer_list: [21, 29, 39, 59, 79, 99, 119]
-    presets: "meta"
+    kmer_list: [21, 29, 39, 59, 79, 99, 119]  # 最大k-mer应 ≤ reads长度的2/3
+    presets: "meta-sensitive"                   # MEGAHIT预设参数组
 
-  # 基因预测参数
   gene_prediction:
-    tool: "prodigal"
-    mode: "meta"  # meta, single
+    mode: "meta"          # meta=宏基因组模式, single=单基因组模式
 
-  # 聚类去冗余参数
-  clustering:
-    cdhit_identity: 0.95
-    min_gene_length: 100
-    min_coverage: 0.9
-
-  # 定量参数
   quantification:
-    tool: "salmon"
-    min_tpm: 1.0
-    min_counts: 10
-    validate_mappings: true
+    salmon_bin: "salmon-latest_linux_x86_64/bin/salmon"
+    min_tpm: 1.0          # 低丰度过滤: 最小TPM
+    min_counts: 10         # 低丰度过滤: 最小read计数
 
 # ============================================
-# guide1模块配置 - 含参组装
+# guide1模块 - 含参组装 (宏基因组binning+分箱+MAGs)
 # ============================================
 reference_based:
   enabled: false
-  data_type: "dna"
 
-  # 用户提供的MAGs（用于导入外部宏基因组数据）
   user_mags:
-    enabled: false
-    input_dir: "/path/to/user/mags"
+    input_dir: "/path/to/user/mags"   # 用户提供的MAGs目录 (如果启用)
 
-  # 组装参数
   assembly:
-    tool: "megahit"
     min_contig_length: 1000
     kmer_list: [21, 29, 39, 59, 79, 99, 119, 141]
-    presets: "meta"
-    min_count: 2
+    presets: "meta-sensitive"       # 修复: 原值为废弃的 "meta"
 
-  # 分箱参数
   binning:
-    tool: "metabat2"  # metabat2, maxbin2, concoct
-    min_contig_len: 2500
-    min_bin_size: 200000
+    min_contig_len: 2500            # MetaBAT2分箱: 最短contig长度
+    min_bin_size: 200000            # 最小bin大小 (bp)
 
-  # 质量评估参数
   quality_assessment:
-    tool: "checkm2"
-    min_completion: 50
-    max_contamination: 10
-    quality_bins: ["high", "medium"]
+    min_completion: 50              # CheckM2: 最低完整度 (%)
+    max_contamination: 10           # CheckM2: 最高污染度 (%)
 
-  # 物种注释参数
   taxonomy:
-    tool: "gtdbtk"
-    database: "gtdb"
+    database: "gtdb"                # GTDB-Tk数据库release版本
     classification_level: "species"
 
-  # 丰度计算参数
   abundance:
-    tool: "coverm"
-    min_coverage: 1
-    normalization: "cpm"
-    min_covered_fraction: 0.7
+    min_coverage: 3                 # 修复: 原值1过低, 建议 ≥3x
+    normalization: "cpm"            # CPM归一化
 
 # ============================================
-# Func模块配置 - 物种功能关联分析
+# Func模块 - 功能注释与定量分析
 # ============================================
 functional_annotation:
-  enabled: true
-
-  # 功能数据库
-  databases:
-    eggnog:
-      enabled: true
-      db_path: "/home/heaven/rna_seq_analysis/references/functional/eggnog"
-    kegg:
-      enabled: true
-      db_path: "/home/heaven/rna_seq_analysis/references/functional/kegg"
-    cog:
-      enabled: true
-    go:
-      enabled: true
-
-  # 注释参数
-  annotation:
-    diamond:
-      evalue: 1e-5
-      identity: 0.4
-      coverage: 0.5
-    eggnog:
-      evalue: 0.001
-      score: 60
+  enabled: true   # eggNOG注释规则尚未实现, 仅控制打印输出
 
 # ============================================
-# Net模块配置 - 生态网络与机制解析
+# Net模块 - 功能共表达网络分析 (策略一)
 # ============================================
 network_analysis:
   enabled: true
 
-  # 网络构建参数
+  preprocessing:                     # 修复: 新增, 原config缺失此节
+    min_tpm: 10.0                    # 网络分析前: 最低TPM过滤
+    max_zero_frac: 0.5               # 最大缺失率 (超过此值的基因被移除)
+
   network:
-    # 相关性方法: spearman, pearson
-    correlation_method: "spearman"
-    # 相关系数阈值
-    correlation_threshold: 0.6
-    # p值阈值
-    pvalue_threshold: 0.05
-    # FDR校正
-    fdr_correction: true
-    # FlashWeave参数
-    flashweave:
-      sensitive: true
-      max_neighbors: -1
-      min_correlation: 0.1
+    correlation_threshold: 0.6       # Spearman相关系数阈值 (|r| ≥ 0.6)
 
-  # 因果推断参数
-  causal_inference:
-    enabled: false
-    method: "pc"  # pc, ges
-    alpha: 0.05
+  graphsage:                         # 修复: 新增, 原config缺失此节
+    embedding_dim: 32                # GraphSAGE嵌入维度
+    epochs: 200                      # 训练轮数
 
-  # 模块检测参数
-  module_detection:
-    algorithm: "louvain"  # louvain, infomap
-    min_module_size: 3
-
-  # 可视化参数
-  visualization:
-    theme: "minimal"
-    color_palette: "nejm"
-    dpi: 300
-    figsize:
-      width: 12
-      height: 10
-
-# ============================================
-# 宿主转录组分析配置
-# ============================================
-host_analysis:
-  enabled: false
-  reference:
-    genome: "/home/heaven/rna_seq_analysis/references/host/arabidopsis/arabidopsis_thaliana_complete.fa"
-    salmon_index: "/home/heaven/rna_seq_analysis/references/host/salmon_index"
-  tool: "salmon"
-  quantification:
-    min_tpm: 1.0
-
-# ============================================
-# 整合分析配置
-# ============================================
-integration:
-  enabled: true
-  # 宿主-微生物关联分析
-  host_micro_correlation:
-    enabled: true
-    method: "spearman"
-    pvalue_threshold: 0.05
-
-# ============================================
-# 质量控制阈值
-# ============================================
-quality_thresholds:
-  non_reference:
-    min_reads: 1000000
-    min_gene_count: 1000
-    min_tpm: 1.0
-  reference_based:
-    assembly:
-      min_contigs: 1000
-      min_n50: 1000
-    mags:
-      high_quality:
-        completion: 90
-        contamination: 5
-      medium_quality:
-        completion: 50
-        contamination: 10
-      min_genome_size: 1000000
-
-# ============================================
-# 输出配置
-# ============================================
-output:
-  matrix_format: "tsv"
-  figure_format: "pdf"
-  report_format: "both"
-  compression: true
-  intermediate_files: false
-
-# ============================================
-# 高级配置
-# ============================================
-advanced:
-  memory_limit: "16G"
-  time_limit: "24:00:00"
-  retry_attempts: 3
-  cleanup_intermediate: true
-  resume: true
-  dry_run: false
+  modules:                           # 修复: 原名为 module_detection (与net.rules不一致)
+    n_modules: "auto"                # 模块数量, auto=自动确定

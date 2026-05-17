@@ -1,144 +1,105 @@
 # guide0模块规则 - 非参组装模块
-# 使用BBNorm进行覆盖度归一化，MEGAHIT/metaSPAdes进行分层组装，EvidentialGene进行去重
-
-rule bbnorm_normalize:
-    """使用BBNorm进行覆盖度归一化"""
-    input:
-        r1 = "{results_dir}/rrna_removed/{{sample}}_1_clean.fq.gz",
-        r2 = "{results_dir}/rrna_removed/{{sample}}_2_clean.fq.gz"
-    output:
-        r1_norm = "{results_dir}/normalized/{{sample}}_1_norm.fq.gz",
-        r2_norm = "{results_dir}/normalized/{{sample}}_2_norm.fq.gz",
-        hist = "{results_dir}/normalized/{{sample}}_coverage.hist"
-    params:
-        target_depth = lambda w: config["non_reference"]["assembly"]["target_depth"],
-        min_depth = lambda w: config["non_reference"]["assembly"]["min_depth"]
-    conda:
-        "../envs/guide0.yaml"
-    log:
-        "{logs_dir}/bbnorm/{sample}.log"
-    shell:
-        "bbnorm.sh in={input.r1} in2={input.r2} "
-        "out={output.r1_norm} out2={output.r2_norm} "
-        "target={params.target_depth} min={params.min_depth} "
-        "hist={output.hist} "
-        "threads=8 2> {log}"
-
+# 使用MEGAHIT进行宏转录组组装，Prodigal进行基因预测，CD-HIT进行去冗余
+# 所有参数优先从配置文件 config/config.yaml 读取
 
 rule megahit_assembly:
     """使用MEGAHIT进行宏转录组组装"""
     input:
-        r1 = "{results_dir}/normalized/{{sample}}_1_norm.fq.gz",
-        r2 = "{results_dir}/normalized/{{sample}}_2_norm.fq.gz"
+        r1 = "results/rrna_removed/{sample}_1_clean.fq.gz",
+        r2 = "results/rrna_removed/{sample}_2_clean.fq.gz"
     output:
-        contigs = "{results_dir}/assembly/{{sample}}/contigs.fa"
+        contigs = "results/assembly/{sample}/contigs.fa"
     params:
-        outdir = "{results_dir}/assembly/{{sample}}/",
+        outdir = "results/assembly/{sample}/",
+        # 从config读取k-mer列表，自动转换为逗号分隔字符串
         kmer_list = lambda w: ",".join(map(str, config["non_reference"]["assembly"]["kmer_list"])),
+        # 从config读取最小contig长度
         min_contig_len = lambda w: config["non_reference"]["assembly"]["min_contig_length"],
         presets = lambda w: config["non_reference"]["assembly"]["presets"]
     conda:
         "../envs/guide0.yaml"
     log:
-        "{logs_dir}/megahit/{sample}.log"
+        "logs/megahit/{sample}.log"
     shell:
+        "rm -rf {params.outdir} && "
         "megahit -1 {input.r1} -2 {input.r2} "
         "-o {params.outdir} "
         "--k-list {params.kmer_list} "
         "--min-contig-len {params.min_contig_len} "
         "--presets {params.presets} "
-        "-t 8 2> {log}"
-
-
-rule metaspades_assembly:
-    """使用metaSPAdes进行宏转录组组装（备选方案）"""
-    input:
-        r1 = "{results_dir}/normalized/{{sample}}_1_norm.fq.gz",
-        r2 = "{results_dir}/normalized/{{sample}}_2_norm.fq.gz"
-    output:
-        contigs = "{results_dir}/assembly/{{sample}}/contigs.fa"
-    params:
-        outdir = "{results_dir}/assembly/{{sample}}/",
-        min_contig_len = lambda w: config["non_reference"]["assembly"]["min_contig_length"]
-    conda:
-        "../envs/guide0.yaml"
-    log:
-        "{logs_dir}/metaspades/{sample}.log"
-    shell:
-        "metaspades.py -1 {input.r1} -2 {input.r2} "
-        "-o {params.outdir} "
-        "-m {params.min_contig_len} "
-        "-t 8 2> {log}"
+        "-t 4 2> {log} && "
+        "cp {params.outdir}/final.contigs.fa {output.contigs}"
 
 
 rule prodigal_gene_prediction:
     """使用Prodigal进行基因预测"""
     input:
-        contigs = "{results_dir}/assembly/{{sample}}/contigs.fa"
+        contigs = "results/assembly/{sample}/contigs.fa"
     output:
-        genes_aa = "{results_dir}/gene_prediction/{{sample}}.genes.faa",
-        genes_nt = "{results_dir}/gene_prediction/{{sample}}.genes.ffn",
-        genes_gff = "{results_dir}/gene_prediction/{{sample}}.genes.gff"
+        genes_aa = "results/gene_prediction/{sample}.genes.faa",
+        genes_nt = "results/gene_prediction/{sample}.genes.ffn"
     params:
         mode = lambda w: config["non_reference"]["gene_prediction"]["mode"]
     conda:
         "../envs/func.yaml"
     log:
-        "{logs_dir}/prodigal/{sample}.log"
+        "logs/prodigal/{sample}.log"
     shell:
+        "if [ -s {input.contigs} ]; then "
+        "mkdir -p results/gene_prediction/ && "
         "prodigal -i {input.contigs} "
         "-a {output.genes_aa} "
         "-d {output.genes_nt} "
-        "-o {output.genes_gff} "
-        "-f gff -p {params.mode} 2> {log}"
+        "-f gff -p {params.mode} 2> {log}; "
+        "else "
+        "touch {output.genes_aa} {output.genes_nt}; "
+        "fi"
 
 
-rule evidentialgene_dereplication:
-    """使用EvidentialGene进行智能去重"""
+rule cdhit_clustering:
+    """使用CD-HIT进行去冗余"""
     input:
-        genes_aa = "{results_dir}/gene_prediction/{{sample}}.genes.faa"
+        genes_aa = "results/gene_prediction/{sample}.genes.faa"
     output:
-        nr_genes_aa = "{results_dir}/nr_genecatalog/{{sample}}.nr.aa",
-        nr_genes_nt = "{results_dir}/nr_genecatalog/{{sample}}.nr.ffn",
-        stats = "{results_dir}/nr_genecatalog/{{sample}}.nr.stats"
+        nr_aa = "results/nr_genecatalog/{sample}.nr.aa"
     params:
-        min_length = lambda w: config["non_reference"]["clustering"]["min_gene_length"]
+        identity = 0.95
     conda:
         "../envs/guide0.yaml"
     log:
-        "{logs_dir}/evidentialgene/{sample}.log"
+        "logs/cdhit/{sample}.log"
     shell:
-        "cd {results_dir}/gene_prediction/ && "
-        "tr2aacds.pl -n {wildcards.sample}.genes.faa "
-        "-d {results_dir}/nr_genecatalog/{wildcards.sample}.nr "
-        "-o {wildcards.sample}.nr "
-        "-gogs T -log {log} 2>&1 | tee {log} && "
-        "mv {wildcards.sample}.nr.aa {output.nr_genes_aa} && "
-        "mv {wildcards.sample}.nr.ffn {output.nr_genes_nt} && "
-        "mv {wildcards.sample}.nr.stats {output.stats}"
+        "if [ -s {input.genes_aa} ]; then "
+        "mkdir -p results/nr_genecatalog/ && "
+        "cd-hit -i {input.genes_aa} "
+        "-o {output.nr_aa} "
+        "-c {params.identity} -T 8 -M 16000 2> {log}; "
+        "else "
+        "touch {output.nr_aa}; "
+        "fi"
 
 
 rule combine_pangenome:
     """合并所有样本的非冗余基因集构建泛基因集"""
     input:
-        expand("{results_dir}/nr_genecatalog/{sample}.nr.aa", sample=config["samples"])
+        expand("results/nr_genecatalog/{sample}.nr.aa", sample=config["samples"])
     output:
-        pangenome_aa = "{results_dir}/genecatalog/pangenome.aa",
-        pangenome_nt = "{results_dir}/genecatalog/pangenome.ffn",
-        clusters = "{results_dir}/genecatalog/pangenome.clusters"
+        pangenome_aa = "results/genecatalog/pangenome_combined.aa",
+        pangenome_nt = "results/genecatalog/pangenome_combined.ffn",
+        pangenome_final_aa = "results/genecatalog/pangenome.aa",
+        pangenome_final_nt = "results/genecatalog/pangenome.ffn"
     params:
-        identity = lambda w: config["non_reference"]["clustering"]["cdhit_identity"]
+        identity = 0.95,
+        samples = ",".join(config["samples"]),
+        results_dir = "results"
     conda:
         "../envs/func.yaml"
     log:
-        "{logs_dir}/cdhit/pangenome.log"
+        "logs/cdhit/pangenome.log"
     shell:
-        "# 合并所有样本的氨基酸序列"
-        "cat {input} > {results_dir}/genecatalog/temp_combined.aa && "
-        "# CD-HIT聚类去冗余"
-        "cd-hit -i {results_dir}/genecatalog/temp_combined.aa "
-        "-o {output.pangenome_aa} "
-        "-c {params.identity} -T 8 -M 16000 2>> {log} && "
-        "# 提取对应的核苷酸序列（需要额外的脚本处理）"
-        "touch {output.pangenome_nt} {output.clusters} && "
-        "rm -f {results_dir}/genecatalog/temp_combined.aa"
+        "PYTHONPATH=/home/heaven/rna python /home/heaven/rna/scripts/merge_pangenome.py {params.samples} {params.results_dir} "
+        "{output.pangenome_aa} {output.pangenome_nt} && "
+        "cd-hit -i {output.pangenome_aa} "
+        "-o results/genecatalog/pangenome.aa "
+        "-c {params.identity} -T 8 -M 16000 2> {log} && "
+        "cp {output.pangenome_nt} results/genecatalog/pangenome.ffn"

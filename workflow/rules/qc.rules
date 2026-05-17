@@ -14,8 +14,9 @@ rule fastqc_raw:
     conda:
         "../envs/qc.yaml"
     log:
-        "logs/fastqc/{sample}.log"
+        "../logs/fastqc/{sample}.log"
     shell:
+        "mkdir -p results/fastqc_raw/ && "
         "fastqc {input.r1} {input.r2} -o results/fastqc_raw/ -t 1 2> {log}"
 
 
@@ -35,8 +36,9 @@ rule fastp_trim:
     conda:
         "../envs/qc.yaml"
     log:
-        "logs/fastp/{sample}.log"
+        "../logs/fastp/{sample}.log"
     shell:
+        "mkdir -p results/trimmed/ && "
         "fastp -i {input.r1} -I {input.r2} "
         "-o {output.r1_trimmed} -O {output.r2_trimmed} "
         "--html {output.html} --json {output.json} "
@@ -55,4 +57,4 @@ rule multiqc_report_qc:
     conda:
         "../envs/qc.yaml"
     shell:
-        "multiqc results/fastqc_raw/ -o results/fastqc_raw/ --filename multiqc_report.html"
+        "multiqc results/fastqc_raw/ -o results/fastqc_raw/ --filename multiqc_report.html --force"

@@ -1,16 +1,21 @@
 # guide0模块环境 - 非参组装模块
-# 使用BBNorm进行覆盖度归一化，MEGAHIT/metaSPAdes进行分层组装，EvidentialGene进行去重
+# 使用MEGAHIT进行宏转录组组装，Prodigal进行基因预测，CD-HIT进行去冗余
 name: guide0-env
 channels:
   - bioconda
   - conda-forge
   - defaults
 dependencies:
-  - bbmap=39.06
-  - megahit=1.2.9
-  - metaspades=3.15.5
-  - spades=3.15.5
-  - evidentialgene=2015.07.02
-  - python=3.10
-  - pandas=2.2.0
-  - biopython=1.83
+  # 组装工具
+  - megahit
+  - cd-hit
+
+  # 基因预测
+  - prodigal
+
+
+  # Python数据处理
+  - python>=3.10
+  - pandas
+  - numpy
+  - biopython

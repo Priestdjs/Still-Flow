@@ -20,6 +20,10 @@ logs/
 data/
 references/
 
+# 外部二进制文件
+salmon-latest_linux_x86_64/
+salmon.tar.gz
+
 # Python
 __pycache__/
 *.py[cod]
@@ -44,6 +48,7 @@ __pycache__/
 # OS
 .DS_Store
 Thumbs.db
+*.Zone.Identifier
 
 # 中间文件
 *.tmp
