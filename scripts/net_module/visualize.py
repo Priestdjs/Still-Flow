@@ -141,8 +141,9 @@ def plot_enrichment_heatmap(
     enrichment_df: pd.DataFrame,
     output_path: Optional[str] = None,
     max_features: int = 30,
+    sig_df: Optional[pd.DataFrame] = None,
 ):
-    """模块功能富集热图"""
+    """模块功能富集热图 (可选标记FDR显著性)"""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -156,10 +157,30 @@ def plot_enrichment_heatmap(
     top_feats = enrichment_df.std().nlargest(max_features).index
     data = enrichment_df[top_feats]
 
+    # 构建显著性标注矩阵
+    annot = None
+    if sig_df is not None and not sig_df.empty:
+        sig_features = set(sig_df[sig_df["p_adj"] < 0.05]["feature"])
+        annot = pd.DataFrame("", index=data.index, columns=data.columns)
+        for mod in data.index:
+            for feat in data.columns:
+                if feat in sig_features:
+                    match = sig_df[(sig_df["module"] == mod) & (sig_df["feature"] == feat)]
+                    if not match.empty:
+                        p = match["p_adj"].values[0]
+                        if p < 0.001:
+                            annot.loc[mod, feat] = "***"
+                        elif p < 0.01:
+                            annot.loc[mod, feat] = "**"
+                        elif p < 0.05:
+                            annot.loc[mod, feat] = "*"
+
     fig, ax = plt.subplots(figsize=(14, max(4, len(data) * 0.5)))
-    sns.heatmap(data, cmap="RdBu_r", center=1.0, annot=False,
-                ax=ax, cbar_kws={"label": "Enrichment Fold"})
-    ax.set_title("Module Functional Enrichment", fontsize=14, fontweight="bold")
+    sns.heatmap(data, cmap="RdBu_r", center=1.0,
+                annot=annot, fmt="", ax=ax,
+                cbar_kws={"label": "Enrichment Fold"})
+    ax.set_title("Module Functional Enrichment (* FDR<0.05, ** <0.01, *** <0.001)",
+                 fontsize=14, fontweight="bold")
     ax.set_xlabel("Functional Feature")
     ax.set_ylabel("Module")
     plt.tight_layout()
@@ -180,6 +201,7 @@ def generate_all_figures(
     gene_names: list,
     enrichment_df: pd.DataFrame,
     output_dir: str,
+    sig_df: Optional[pd.DataFrame] = None,
 ):
     """生成全部图表"""
     out = Path(output_dir)
@@ -190,4 +212,5 @@ def generate_all_figures(
     plot_module_network(module_assignments, adj_matrix, gene_names,
                         output_path=str(out / "module_network.pdf"))
     plot_enrichment_heatmap(enrichment_df,
-                            output_path=str(out / "enrichment_heatmap.pdf"))
+                            output_path=str(out / "enrichment_heatmap.pdf"),
+                            sig_df=sig_df)

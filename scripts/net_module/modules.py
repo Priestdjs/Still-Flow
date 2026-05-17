@@ -132,19 +132,24 @@ def module_enrichment(
     module_assignments: pd.DataFrame,
     functional_features: pd.DataFrame,
     top_n_terms: int = 5,
+    alpha: float = 0.05,
 ) -> pd.DataFrame:
     """
     对每个模块做功能富集分析。
 
-    方法: 比较模块内外的功能特征均值差异 (Welch's t-test),
-         对每个功能标注维度计算"富集倍数"。
+    方法: Mann-Whitney U test比较模块内外的功能特征分布差异,
+          FDR校正 (Benjamini-Hochberg) 多重检验。
+          同时计算fold-change = mod_mean / (bg_mean + 1e-6)。
 
     返回:
-        enrichment: (n_modules × n_features) 的 enrichment score 表
-        top_terms:  每个模块的 top_n 个富集功能项
+        enrichment: (n_modules × n_features) 的 fold-change 表
+        top_terms:  每个模块的 top_n 个显著富集功能项 (含 p 值)
     """
+    from scipy.stats import mannwhitneyu
+    from statsmodels.stats.multitest import multipletests
+
     genes = list(functional_features.index)
-    feat_mat = functional_features.values
+    feat_mat = functional_features.values.astype(float)
     feat_names = list(functional_features.columns)
 
     assign = module_assignments.set_index("gene")
@@ -154,8 +159,10 @@ def module_enrichment(
     top_terms_data = []
 
     for mod in modules:
-        mod_genes = [g for g in assign.index if g in genes and assign.loc[g, "module"] == mod]
-        bg_genes = [g for g in assign.index if g in genes and assign.loc[g, "module"] != mod]
+        mod_genes = [g for g in assign.index
+                     if g in genes and assign.loc[g, "module"] == mod]
+        bg_genes = [g for g in assign.index
+                    if g in genes and assign.loc[g, "module"] != mod]
 
         if len(mod_genes) < 3:
             continue
@@ -163,34 +170,74 @@ def module_enrichment(
         mod_idx = [list(genes).index(g) for g in mod_genes if g in genes]
         bg_idx = [list(genes).index(g) for g in bg_genes if g in genes]
 
-        mod_mean = feat_mat[mod_idx].mean(axis=0)
-        bg_mean = feat_mat[bg_idx].mean(axis=0)
+        if len(mod_idx) < 3 or len(bg_idx) < 3:
+            continue
 
-        # 富集倍数 (避免除零)
+        mod_values = feat_mat[mod_idx]
+        bg_values = feat_mat[bg_idx]
+
+        mod_mean = mod_values.mean(axis=0)
+        bg_mean = bg_values.mean(axis=0)
+
+        # Fold-change
         enrichment = np.where(bg_mean > 1e-6, mod_mean / (bg_mean + 1e-6), mod_mean)
         enrichment = np.nan_to_num(enrichment, nan=0.0)
+
+        # Mann-Whitney U test for each feature dimension
+        p_values = np.ones(len(feat_names))
+        for i in range(len(feat_names)):
+            if np.all(mod_values[:, i] == bg_values[:, i]):
+                p_values[i] = 1.0
+            else:
+                try:
+                    _, p = mannwhitneyu(
+                        mod_values[:, i], bg_values[:, i],
+                        alternative="two-sided"
+                    )
+                    p_values[i] = p
+                except Exception:
+                    p_values[i] = 1.0
+
+        # FDR correction across all features for this module
+        _, p_corrected, _, _ = multipletests(
+            p_values, alpha=alpha, method="fdr_bh"
+        )
 
         row = {"module": mod}
         row.update({feat_names[i]: enrichment[i] for i in range(len(feat_names))})
         enrichment_rows.append(row)
 
-        # Top-N 富集项
-        top_idx = np.argsort(enrichment)[::-1][:top_n_terms]
-        for rank, idx in enumerate(top_idx):
-            if enrichment[idx] > 1.1:  # 至少 > 1.1 倍才报告
+        # Top-N: sort by enrichment (desc), report if FDR significant
+        sorted_idx = np.argsort(enrichment)[::-1]
+        rank = 0
+        for idx in sorted_idx:
+            if rank >= top_n_terms * 2:  # look at more candidates
+                break
+            if enrichment[idx] > 1.0 and p_corrected[idx] < alpha:
+                rank += 1
                 top_terms_data.append({
                     "module": mod,
-                    "rank": rank + 1,
+                    "rank": rank,
                     "feature": feat_names[idx],
-                    "enrichment": round(enrichment[idx], 2),
+                    "fold_change": round(enrichment[idx], 2),
+                    "p_value": round(float(p_values[idx]), 4),
+                    "p_adj": round(float(p_corrected[idx]), 4),
                     "module_mean": round(mod_mean[idx], 3),
                     "background_mean": round(bg_mean[idx], 3),
                 })
+                if rank >= top_n_terms:
+                    break
 
-    enrichment_df = pd.DataFrame(enrichment_rows).set_index("module")
+    enrichment_df = pd.DataFrame(enrichment_rows).set_index("module") \
+        if enrichment_rows else pd.DataFrame()
+
     top_df = pd.DataFrame(top_terms_data) if top_terms_data else pd.DataFrame()
 
-    print(f"[富集] {len(enrichment_rows)} 个模块, {len(top_terms_data)} 个显著富集项")
+    n_sig = len(set(top_df["feature"]) if not top_df.empty else [])
+    print(f"[富集] {len(enrichment_rows)} 个模块, "
+          f"{len(top_terms_data)} 个显著富集项 "
+          f"(Mann-Whitney U + FDR α={alpha})")
+
     if not top_df.empty:
         print(top_df.head(10).to_string(index=False))
 

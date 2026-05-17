@@ -1,0 +1,261 @@
+# ============================================
+# 宏转录组分析流程 - 模块化Snakefile
+# ============================================
+
+# 1. 加载配置文件
+configfile: "config/config.yaml"
+
+# 2. 定义通用路径变量和全局变量 (必须在 include rules 之前定义)
+#    因为 Snakemake 在解析 include 语句时就会执行规则中的变量引用
+DATA_DIR = config["paths"]["data_dir"]
+RESULTS_DIR = config["paths"]["results_dir"]
+REFERENCES_DIR = config["paths"]["references_dir"]
+LOGS_DIR = config["paths"]["logs_dir"]
+
+# Salmon 二进制文件路径 (从 config 读取，如未配置则使用默认值)
+SALMON_BIN = config.get("non_reference", {}).get("quantification", {}).get(
+    "salmon_bin",
+    "salmon-latest_linux_x86_64/bin/salmon"
+)
+
+# 3. 加载模块规则
+include: "rules/qc.rules"
+include: "rules/host.rules"
+include: "rules/deribo.rules"
+include: "rules/guide0.rules"
+include: "rules/func.rules"
+# include: "rules/guide1.rules"    # 含参组装模块 (待启用)
+include: "rules/net.rules"       # 时间序列生态网络 + 群落状态预测
+
+# 确保结果目录存在
+import os
+os.makedirs(RESULTS_DIR, exist_ok=True)
+os.makedirs(LOGS_DIR, exist_ok=True)
+
+# 4. 定义样本列表
+SAMPLES = config["samples"]
+
+
+# ============================================
+# 动态输入函数 — 根据配置返回需要的所有输出文件
+# ============================================
+def get_all_inputs():
+    """根据分析模式返回需要的输入文件"""
+    inputs = []
+
+    # QC模块 - 始终运行
+    inputs.extend(expand(
+        f"{RESULTS_DIR}/trimmed/{{sample}}_1_trimmed.fq.gz", sample=SAMPLES
+    ))
+
+    # Host模块 - 如果启用
+    if config.get("host_removal", {}).get("enabled", False):
+        inputs.extend(expand(
+            f"{RESULTS_DIR}/host_removed/{{sample}}_1_clean.fq.gz", sample=SAMPLES
+        ))
+
+    # DeRibo模块 - 如果启用
+    if config.get("rrna_removal", {}).get("enabled", False):
+        inputs.extend(expand(
+            f"{RESULTS_DIR}/rrna_removed/{{sample}}_1_clean.fq.gz", sample=SAMPLES
+        ))
+
+    # guide0非参模块 - 如果选择非参模式或both
+    if config["analysis"]["mode"] in ["non_reference", "both"]:
+        if config.get("non_reference", {}).get("enabled", True):
+            inputs.extend([
+                f"{RESULTS_DIR}/genecatalog/pangenome.aa",
+                f"{RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv",
+                f"{RESULTS_DIR}/annotation/eggnog/pangenome_annotations.tsv",
+            ])
+
+    # guide1含参模块 - 如果选择含参模式或both
+    if config["analysis"]["mode"] in ["reference_based", "both"]:
+        if config.get("reference_based", {}).get("enabled", False):
+            inputs.extend([
+                expand(f"{RESULTS_DIR}/taxonomy/{{sample}}/gtdb_taxonomy.tsv",
+                       sample=SAMPLES),
+                expand(f"{RESULTS_DIR}/abundance/{{sample}}/mags_abundance.tsv",
+                       sample=SAMPLES),
+            ])
+
+    # Net模块 — 如果启用 (策略一: 功能共表达网络)
+    if config.get("network_analysis", {}).get("enabled", False):
+        inputs.extend([
+            f"{RESULTS_DIR}/network/graphsage_embeddings.tsv",
+            f"{RESULTS_DIR}/network/functional_modules/module_assignments.tsv",
+            f"{RESULTS_DIR}/network/functional_modules/module_enrichment.tsv",
+            f"{RESULTS_DIR}/network/figures/embedding_umap.pdf",
+        ])
+
+    # 整合分析 - 如果启用
+    if config.get("integration", {}).get("enabled", False):
+        inputs.extend([
+            f"{RESULTS_DIR}/integration/host_micro_correlation.tsv",
+        ])
+
+    return inputs
+
+# ============================================
+# 主目标规则 — 默认运行完整流程 (snakemake)
+# ============================================
+rule all:
+    """默认目标: 根据配置运行全部启用的模块"""
+    params:
+        analysis_mode = config["analysis"]["mode"]
+    input:
+        get_all_inputs()
+    run:
+        enabled_modules = ["QC"]
+        if config.get("host_removal", {}).get("enabled", False):
+            enabled_modules.append("Host")
+        if config.get("rrna_removal", {}).get("enabled", False):
+            enabled_modules.append("DeRibo")
+        if config["analysis"]["mode"] in ["non_reference", "both"]:
+            if config.get("non_reference", {}).get("enabled", True):
+                enabled_modules.append("Guide0 (非参组装)")
+        if config.get("functional_annotation", {}).get("enabled", False):
+            enabled_modules.append("Func (定量+注释)")
+        if config.get("network_analysis", {}).get("enabled", False):
+            enabled_modules.append("Net (功能网络)")
+        chain = " → ".join(enabled_modules)
+        print(f"\n{'='*60}")
+        print(f"宏转录组分析流程完成")
+        print(f"{'='*60}")
+        print(f"样本数量: {len(SAMPLES)}")
+        print(f"样本列表: {', '.join(SAMPLES)}")
+        print(f"启用模块: {chain}")
+        print(f"完整输出: {RESULTS_DIR}/")
+        print(f"{'='*60}\n")
+
+# ============================================
+# QC模块目标 (单独运行: snakemake qc_targets)
+# ============================================
+rule qc_targets:
+    """QC模块最终输出"""
+    input:
+        # FastQC原始数据质量评估
+        expand("results/fastqc_raw/{sample}_1_fastqc.html", sample=SAMPLES),
+        expand("results/fastqc_raw/{sample}_2_fastqc.html", sample=SAMPLES),
+        # fastp质控过滤
+        expand("results/trimmed/{sample}_1_trimmed.fq.gz", sample=SAMPLES),
+        expand("results/trimmed/{sample}_2_trimmed.fq.gz", sample=SAMPLES),
+        # MultiQC汇总报告
+        "results/fastqc_raw/multiqc_report.html"
+
+
+# ============================================
+# Host模块目标
+# ============================================
+rule host_targets:
+    """Host模块最终输出"""
+    input:
+        expand(f"{RESULTS_DIR}/host_removed/{{sample}}_1_clean.fq.gz", sample=SAMPLES),
+        expand(f"{RESULTS_DIR}/host_removed/{{sample}}_2_clean.fq.gz", sample=SAMPLES)
+
+# ============================================
+# DeRibo模块目标
+# ============================================
+rule deribo_targets:
+    """DeRibo模块最终输出"""
+    input:
+        # 清洁数据
+        expand(f"{RESULTS_DIR}/rrna_removed/{{sample}}_1_clean.fq.gz", sample=SAMPLES),
+        expand(f"{RESULTS_DIR}/rrna_removed/{{sample}}_2_clean.fq.gz", sample=SAMPLES),
+        # 摘要统计
+        f"{RESULTS_DIR}/rrna_removed/summary.tsv"
+
+
+# ============================================
+# guide0模块目标（非参组装）
+# ============================================
+rule guide0_targets:
+    """guide0非参组装模块最终输出"""
+    input:
+        # 组装
+        expand(f"{RESULTS_DIR}/assembly/{{sample}}/contigs.fa", sample=SAMPLES),
+        # 组装质量评估
+        f"{RESULTS_DIR}/assembly/assembly_summary.tsv",
+        # 基因预测
+        expand(f"{RESULTS_DIR}/gene_prediction/{{sample}}.genes.faa", sample=SAMPLES),
+        # 样本水平去冗余
+        expand(f"{RESULTS_DIR}/nr_genecatalog/{{sample}}.nr.aa", sample=SAMPLES),
+        # 泛基因集
+        f"{RESULTS_DIR}/genecatalog/pangenome.aa"
+
+
+# ============================================
+# guide1模块目标（含参组装） - 待启用
+# ============================================
+rule guide1_targets:
+    """guide1含参组装模块最终输出"""
+    input:
+        expand(f"{RESULTS_DIR}/assembly/{{sample}}/final.contigs.fa", sample=SAMPLES),
+        expand(f"{RESULTS_DIR}/assembly/{{sample}}/assembly_stats.tsv", sample=SAMPLES),
+        expand(f"{RESULTS_DIR}/binning/{{sample}}/bins/", sample=SAMPLES),
+        expand(f"{RESULTS_DIR}/binning/{{sample}}/quality_report.tsv", sample=SAMPLES),
+        expand(f"{RESULTS_DIR}/taxonomy/{{sample}}/gtdb_taxonomy.tsv", sample=SAMPLES),
+        expand(f"{RESULTS_DIR}/abundance/{{sample}}/mags_abundance.tsv", sample=SAMPLES)
+
+
+# ============================================
+# Func模块目标
+# ============================================
+rule func_targets:
+    """Func功能注释模块最终输出"""
+    input:
+        # Salmon索引
+        f"{RESULTS_DIR}/indices/salmon/",
+        # 定量结果
+        expand(f"{RESULTS_DIR}/quantification/{{sample}}/quant.sf", sample=SAMPLES),
+        # 计数和TPM矩阵
+        f"{RESULTS_DIR}/genecatalog/gene_count_matrix.tsv",
+        f"{RESULTS_DIR}/genecatalog/gene_tpm_matrix.tsv",
+        # 过滤后的矩阵
+        f"{RESULTS_DIR}/genecatalog/gene_count_matrix_filtered.tsv",
+        f"{RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv",
+        # 功能丰度矩阵
+        f"{RESULTS_DIR}/annotation/eggnog/cog_abundance_matrix.tsv",
+        f"{RESULTS_DIR}/annotation/eggnog/go_abundance_matrix.tsv",
+        f"{RESULTS_DIR}/annotation/eggnog/ko_abundance_matrix.tsv"
+
+
+# ============================================
+# Net模块目标 — 策略一: 功能共表达网络的群落组织原理解析
+# ============================================
+rule net_targets:
+    """Net模块最终输出: 功能模块 + 嵌入可视化"""
+    input:
+        f"{RESULTS_DIR}/network/species_table_filtered.tsv",
+        f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
+        f"{RESULTS_DIR}/network/functional_features.tsv",
+        f"{RESULTS_DIR}/network/graphsage_embeddings.tsv",
+        f"{RESULTS_DIR}/network/network_stats.tsv",
+        f"{RESULTS_DIR}/network/functional_modules/module_assignments.tsv",
+        f"{RESULTS_DIR}/network/functional_modules/module_enrichment.tsv",
+        f"{RESULTS_DIR}/network/functional_modules/bridge_genes.tsv",
+        f"{RESULTS_DIR}/network/functional_modules/hub_genes.tsv",
+        f"{RESULTS_DIR}/network/module_summary.tsv",
+        f"{RESULTS_DIR}/network/topology_analysis.tsv",
+        f"{RESULTS_DIR}/network/degree_distribution.tsv",
+        f"{RESULTS_DIR}/network/keystone_species.tsv",
+        f"{RESULTS_DIR}/network/figures/embedding_umap.pdf",
+        f"{RESULTS_DIR}/network/figures/module_network.pdf",
+        f"{RESULTS_DIR}/network/figures/enrichment_heatmap.pdf",
+
+
+# ============================================
+# 整合分析目标 - 待启用
+# ============================================
+rule integration_targets:
+    """整合分析最终输出"""
+    input:
+        f"{RESULTS_DIR}/integration/host_micro_correlation.tsv",
+        f"{RESULTS_DIR}/integration/host_micro_network.pdf"
+
+
+# ============================================
+# 动态输入函数 - 根据配置返回需要的输入文件
+
+
+

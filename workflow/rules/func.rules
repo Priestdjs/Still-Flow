@@ -1,6 +1,34 @@
 # Func模块规则 - 功能注释与定量分析模块
-# 使用Salmon进行定量，DIAMOND/eggNOG进行功能注释
+# 使用Salmon进行定量，eggNOG-mapper(DIAMOND)进行功能注释
 # Salmon 路径从 snakefile 中的变量获取，实现配置化
+
+rule eggnog_annotate:
+    """使用eggNOG-mapper进行功能注释 (DIAMOND模式)"""
+    input:
+        pangenome_aa = "results/genecatalog/pangenome.aa"
+    output:
+        annotations = "results/annotation/eggnog/pangenome_annotations.tsv",
+        hits = "results/annotation/eggnog/pangenome_annotations.emapper.hits",
+        seed_orthologs = "results/annotation/eggnog/pangenome_annotations.emapper.seed_orthologs"
+    params:
+        out_prefix = "results/annotation/eggnog/pangenome_annotations",
+        sens_mode = lambda w: config.get("functional_annotation", {}).get(
+            "sens_mode", "more-sensitive")
+    conda:
+        "../envs/func.yaml"
+    log:
+        "logs/eggnog/annotate.log"
+    threads: 8
+    shell:
+        "mkdir -p results/annotation/eggnog/ && "
+        "emapper.py "
+        "-i {input.pangenome_aa} "
+        "-o {params.out_prefix} "
+        "-m diamond "
+        "--sens_mode {params.sens_mode} "
+        "--cpu {threads} "
+        "2> {log}"
+
 
 rule salmon_index:
     """为泛基因集构建Salmon索引"""
@@ -20,8 +48,20 @@ rule salmon_index:
 rule salmon_quantify:
     """使用Salmon进行基因表达定量"""
     input:
-        r1 = "results/rrna_removed/{sample}_1_clean.fq.gz",
-        r2 = "results/rrna_removed/{sample}_2_clean.fq.gz",
+        r1 = lambda w: (
+            f"results/rrna_removed/{w.sample}_1_clean.fq.gz"
+            if config.get("rrna_removal", {}).get("enabled", False)
+            else (f"results/host_removed/{w.sample}_1_clean.fq.gz"
+                  if config.get("host_removal", {}).get("enabled", False)
+                  else f"results/trimmed/{w.sample}_1_trimmed.fq.gz")
+        ),
+        r2 = lambda w: (
+            f"results/rrna_removed/{w.sample}_2_clean.fq.gz"
+            if config.get("rrna_removal", {}).get("enabled", False)
+            else (f"results/host_removed/{w.sample}_2_clean.fq.gz"
+                  if config.get("host_removal", {}).get("enabled", False)
+                  else f"results/trimmed/{w.sample}_2_trimmed.fq.gz")
+        ),
         index_dir = "results/indices/salmon/"
     output:
         quant_file = "results/quantification/{sample}/quant.sf"

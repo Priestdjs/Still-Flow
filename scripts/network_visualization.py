@@ -54,6 +54,16 @@ def main():
 
     gene_names = list(umap_df.index)
 
+    # 尝试读取显著性表格 (module_top_terms.tsv 含p值)
+    sig_path = Path(args.enrichment).parent / "module_top_terms.tsv"
+    sig_df = None
+    if sig_path.exists():
+        sig_df = pd.read_csv(sig_path, sep="\t")
+        if not sig_df.empty and "p_adj" in sig_df.columns:
+            print(f"[可视化] 加载显著性表格: {sig_path} ({len(sig_df)}条)")
+        else:
+            sig_df = None
+
     # 生成所有图表
     fig_dir = out_dir / "figures"
     generate_all_figures(
@@ -63,6 +73,7 @@ def main():
         gene_names=gene_names,
         enrichment_df=enrichment,
         output_dir=str(fig_dir),
+        sig_df=sig_df,
     )
 
     print(f"\n完成: 图表保存至 {fig_dir}/")

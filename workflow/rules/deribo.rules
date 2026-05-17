@@ -1,56 +1,76 @@
-# DeRibo模块规则 - 使用bowtie2去rRNA
-# 第一层：bowtie2基于数据库比对去除rRNA
+# DeRibo模块规则 - 使用sortmeRNA去除rRNA
+# sortmeRNA使用HMM概率模型检测rRNA, 比bowtie2更适合环境微生物的高度变异rRNA
 
-rule bowtie2_index:
-    """构建bowtie2 rRNA数据库索引"""
+rule sortmerna_index:
+    """构建sortmeRNA数据库索引 (一次性, 后续样本复用)"""
     input:
-        db = "references/rrna/smr_v4.3_default_db.fasta"
+        db = "references/rrna/smr_v4.3_sensitive_db.fasta"
     output:
-        index = directory("results/indices/rrna_db")
+        index = directory("results/indices/smr_db")
+    params:
+        db_path = "references/rrna/smr_v4.3_sensitive_db.fasta"
     conda:
         "../envs/deribo.yaml"
     log:
-        "logs/bowtie2/index.log"
+        "logs/sortmerna/index.log"
     shell:
         "mkdir -p {output.index} && "
-        "bowtie2-build --large-index {input.db} {output.index}/rrna 2> {log}"
+        "indexdb_rna --ref {params.db_path} "
+        "--ref {params.db_path} "
+        "-v "
+        "> {log} 2>&1"
 
 
-rule bowtie2_filter:
-    """使用bowtie2过滤rRNA reads (双端模式，保持配对)"""
+rule sortmerna_filter:
+    """使用sortmeRNA去除rRNA reads (双端模式)"""
     input:
-        r1 = "results/trimmed/{sample}_1_trimmed.fq.gz",
-        r2 = "results/trimmed/{sample}_2_trimmed.fq.gz",
-        index = "results/indices/rrna_db"
+        r1 = lambda w: f"results/host_removed/{w.sample}_1_clean.fq.gz"
+             if config.get("host_removal", {}).get("enabled", False)
+             else f"results/trimmed/{w.sample}_1_trimmed.fq.gz",
+        r2 = lambda w: f"results/host_removed/{w.sample}_2_clean.fq.gz"
+             if config.get("host_removal", {}).get("enabled", False)
+             else f"results/trimmed/{w.sample}_2_trimmed.fq.gz",
+        index = "results/indices/smr_db"
     output:
         r1_clean = "results/rrna_removed/{sample}_1_clean.fq.gz",
         r2_clean = "results/rrna_removed/{sample}_2_clean.fq.gz"
     params:
-        idx = "results/indices/rrna_db/rrna",
-        unaligned_prefix = "results/rrna_removed/{sample}_clean"
+        db = "references/rrna/smr_v4.3_sensitive_db.fasta",
+        workdir = "results/indices/smr_db",
+        outdir = "results/rrna_removed/{sample}",
+        unpigz = "unpigz -c"
     conda:
         "../envs/deribo.yaml"
     log:
-        "logs/bowtie2/{sample}.log"
+        "logs/sortmerna/{sample}.log"
+    threads: 8
     shell:
-        # 双端模式: -1 -2 保持配对, --un-conc-gz 输出未比对到的配对reads
-        "bowtie2 -x {params.idx} -1 {input.r1} -2 {input.r2} -p 8 "
-        "--un-conc-gz {params.unaligned_prefix} "
-        "> /dev/null 2>> {log} && "
-        "mv {params.unaligned_prefix}.1 {output.r1_clean} && "
-        "mv {params.unaligned_prefix}.2 {output.r2_clean}"
+        "mkdir -p {params.outdir} && "
+        "sortmerna "
+        "--ref {params.db} "
+        "--reads {input.r1} --reads {input.r2} "
+        "--workdir {params.workdir} "
+        "--aligned {params.outdir}/rRNA "
+        "--other {params.outdir}/non_rRNA "
+        "--fastx --paired_in --out2 "
+        "--threads {threads} "
+        "> {log} 2>&1 && "
+        # sortmeRNA输出: non_rRNA_fwd.fq.gz, non_rRNA_rev.fq.gz
+        "mv {params.outdir}/non_rRNA_fwd.fq.gz {output.r1_clean} && "
+        "mv {params.outdir}/non_rRNA_rev.fq.gz {output.r2_clean}"
 
 
 rule deribo_summary:
-    """生成去rRNA摘要统计 - 使用Python脚本"""
+    """生成去rRNA摘要统计"""
     input:
-        expand("results/rrna_removed/{sample}_1_clean.fq.gz",
-               sample=config["samples"])
+        expand("results/rrna_removed/{{sample}}_{read}_clean.fq.gz",
+               sample=config["samples"], read=["1", "2"])
     output:
         "results/rrna_removed/summary.tsv"
     params:
         samples = ",".join(config["samples"]),
-        results_dir = "results"
+        results_dir = "results",
+        trim_dir = "results/trimmed"
     conda:
         "../envs/deribo.yaml"
     shell:

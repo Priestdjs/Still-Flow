@@ -98,6 +98,7 @@ rule discover_functional_modules:
     output:
         module_assignments = f"{RESULTS_DIR}/network/functional_modules/module_assignments.tsv",
         module_enrichment  = f"{RESULTS_DIR}/network/functional_modules/module_enrichment.tsv",
+        module_top_terms   = f"{RESULTS_DIR}/network/functional_modules/module_top_terms.tsv",
         bridge_genes       = f"{RESULTS_DIR}/network/functional_modules/bridge_genes.tsv",
         hub_genes          = f"{RESULTS_DIR}/network/functional_modules/hub_genes.tsv",
         umap_coords        = f"{RESULTS_DIR}/network/functional_modules/umap_coords.tsv",

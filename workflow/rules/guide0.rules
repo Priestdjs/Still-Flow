@@ -5,8 +5,20 @@
 rule megahit_assembly:
     """使用MEGAHIT进行宏转录组组装"""
     input:
-        r1 = "results/rrna_removed/{sample}_1_clean.fq.gz",
-        r2 = "results/rrna_removed/{sample}_2_clean.fq.gz"
+        r1 = lambda w: (
+            f"results/rrna_removed/{w.sample}_1_clean.fq.gz"
+            if config.get("rrna_removal", {}).get("enabled", False)
+            else (f"results/host_removed/{w.sample}_1_clean.fq.gz"
+                  if config.get("host_removal", {}).get("enabled", False)
+                  else f"results/trimmed/{w.sample}_1_trimmed.fq.gz")
+        ),
+        r2 = lambda w: (
+            f"results/rrna_removed/{w.sample}_2_clean.fq.gz"
+            if config.get("rrna_removal", {}).get("enabled", False)
+            else (f"results/host_removed/{w.sample}_2_clean.fq.gz"
+                  if config.get("host_removal", {}).get("enabled", False)
+                  else f"results/trimmed/{w.sample}_2_trimmed.fq.gz")
+        )
     output:
         contigs = "results/assembly/{sample}/contigs.fa"
     params:
@@ -103,3 +115,22 @@ rule combine_pangenome:
         "-o results/genecatalog/pangenome.aa "
         "-c {params.identity} -T 8 -M 16000 2> {log} && "
         "cp {output.pangenome_nt} results/genecatalog/pangenome.ffn"
+
+
+rule assembly_qc:
+    """组装质量评估 — 计算各样本contig统计(N50/总长/数量等)"""
+    input:
+        expand("results/assembly/{sample}/contigs.fa", sample=config["samples"])
+    output:
+        "results/assembly/assembly_summary.tsv"
+    params:
+        samples = ",".join(config["samples"]),
+        results_dir = "results"
+    conda:
+        "../envs/guide0.yaml"
+    log:
+        "logs/assembly_qc.log"
+    shell:
+        "python scripts/assembly_stats.py "
+        "{params.samples} {params.results_dir} "
+        "results/assembly 2> {log}"

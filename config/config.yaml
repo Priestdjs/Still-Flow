@@ -26,10 +26,18 @@ qc:
   min_length: 50       # 最短读长 (bp), 低于此值的reads被丢弃
 
 # ============================================
-# DeRibo模块 - bowtie2去除rRNA
+# Host模块 - bowtie2去除宿主DNA/RNA (植物/动物)
+# ============================================
+host_removal:
+  enabled: false                                   # 默认禁用, 用户需提供参考基因组
+  genome: "references/host/host_genome.fa"          # 宿主参考基因组路径
+
+# ============================================
+# DeRibo模块 - sortmeRNA去除rRNA (HMM概率模型)
 # ============================================
 rrna_removal:
   enabled: true
+  database: "sensitive"           # fast / default / sensitive (包含Rfam)
 
 # ============================================
 # guide0模块 - 非参组装 (宏转录组de novo组装+基因预测+定量)
@@ -84,7 +92,8 @@ reference_based:
 # Func模块 - 功能注释与定量分析
 # ============================================
 functional_annotation:
-  enabled: true   # eggNOG注释规则尚未实现, 仅控制打印输出
+  enabled: true
+  sens_mode: "more-sensitive"   # eggNOG-mapper Diamond灵敏度: default/more-sensitive/very-sensitive
 
 # ============================================
 # Net模块 - 功能共表达网络分析 (策略一)

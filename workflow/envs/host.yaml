@@ -1,0 +1,10 @@
+# Host模块环境 - 使用bowtie2比对宿主基因组过滤宿主reads
+name: host-env
+channels:
+  - bioconda
+  - conda-forge
+  - defaults
+dependencies:
+  - bowtie2>=2.5
+  - samtools
+  - python>=3.10

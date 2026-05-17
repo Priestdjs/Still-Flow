@@ -1,13 +1,12 @@
-# DeRibo模块环境 - 使用bowtie2去rRNA
+# DeRibo模块环境 - 使用sortmeRNA (HMM概率模型) 去除rRNA
 name: deribo-env
 channels:
   - bioconda
   - conda-forge
   - defaults
 dependencies:
-  # rRNA去除工具
-  - bowtie2                  # 基于数据库比对去除rRNA
-  - samtools                # 处理比对结果
+  # rRNA去除 (HMM概率模型, 适合环境微生物)
+  - sortmerna>=4.3
 
   # Python数据处理
   - python>=3.10
