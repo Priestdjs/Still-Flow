@@ -131,6 +131,6 @@ rule assembly_qc:
     log:
         "logs/assembly_qc.log"
     shell:
-        "python scripts/assembly_stats.py "
+        "PYTHONPATH=/home/heaven/rna python /home/heaven/rna/scripts/assembly_stats.py "
         "{params.samples} {params.results_dir} "
         "results/assembly 2> {log}"

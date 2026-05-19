@@ -20,13 +20,10 @@ rule eggnog_annotate:
         "logs/eggnog/annotate.log"
     threads: 8
     shell:
-        "mkdir -p results/annotation/eggnog/ && "
-        "emapper.py "
-        "-i {input.pangenome_aa} "
-        "-o {params.out_prefix} "
-        "-m diamond "
-        "--sens_mode {params.sens_mode} "
-        "--cpu {threads} "
+        "bash /home/heaven/rna/scripts/run_eggnog.sh "
+        "{input.pangenome_aa} {params.out_prefix} "
+        "/home/heaven/miniconda3/lib/python3.13/site-packages/data "
+        "{threads} "
         "2> {log}"
 
 

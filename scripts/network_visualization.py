@@ -58,10 +58,13 @@ def main():
     sig_path = Path(args.enrichment).parent / "module_top_terms.tsv"
     sig_df = None
     if sig_path.exists():
-        sig_df = pd.read_csv(sig_path, sep="\t")
-        if not sig_df.empty and "p_adj" in sig_df.columns:
-            print(f"[可视化] 加载显著性表格: {sig_path} ({len(sig_df)}条)")
-        else:
+        try:
+            sig_df = pd.read_csv(sig_path, sep="\t")
+            if not sig_df.empty and "p_adj" in sig_df.columns:
+                print(f"[可视化] 加载显著性表格: {sig_path} ({len(sig_df)}条)")
+            else:
+                sig_df = None
+        except Exception:
             sig_df = None
 
     # 生成所有图表

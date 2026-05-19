@@ -15,6 +15,8 @@ TPM (Transcripts Per Million) 是标准化的基因表达量，适合跨样本�
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from scripts.utils import (
     parse_samples,
     parse_salmon_quant_tpms,

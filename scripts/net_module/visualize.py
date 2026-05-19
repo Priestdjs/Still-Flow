@@ -77,8 +77,19 @@ def plot_module_network(
     modules = sorted([m for m in assign["module"].unique() if m >= 0])
 
     if len(modules) <= 1:
-        print("[绘图] 仅1个模块, 跳过模块网络图")
-        return None
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        print("[绘图] 仅1个模块, 创建空白模块网络图")
+        fig, ax = plt.subplots(figsize=(6, 4))
+        ax.text(0.5, 0.5, "Only 1 module detected\n(insufficient functional signal)",
+                ha="center", va="center", transform=ax.transAxes, fontsize=12)
+        ax.set_title("Module Network (N/A)")
+        if output_path:
+            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(output_path, dpi=150, bbox_inches="tight")
+        plt.close()
+        return fig
 
     n_mod = len(modules)
     mod_sizes = [0] * n_mod
@@ -150,8 +161,19 @@ def plot_enrichment_heatmap(
     import seaborn as sns
 
     if enrichment_df.empty:
-        print("[绘图] 富集表为空, 跳过热图")
-        return None
+        import matplotlib
+        matplotlib.use("Agg")
+        import matplotlib.pyplot as plt
+        print("[绘图] 富集表为空, 创建空白热图")
+        fig, ax = plt.subplots(figsize=(8, 4))
+        ax.text(0.5, 0.5, "No enrichment data\n(insufficient functional annotations)",
+                ha="center", va="center", transform=ax.transAxes, fontsize=12)
+        ax.set_title("Module Functional Enrichment (N/A)")
+        if output_path:
+            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+            fig.savefig(output_path, dpi=150, bbox_inches="tight")
+        plt.close()
+        return fig
 
     # 取方差最大的特征
     top_feats = enrichment_df.std().nlargest(max_features).index

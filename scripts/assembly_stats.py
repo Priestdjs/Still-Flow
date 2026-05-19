@@ -58,6 +58,7 @@ def main():
         print(__doc__)
         sys.exit(1)
 
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from scripts.utils import parse_samples, ensure_dir, safe_main
 
     samples = parse_samples(sys.argv[1])

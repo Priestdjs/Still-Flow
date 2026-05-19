@@ -113,7 +113,7 @@ def build_functional_features(
     # ── 1. COG 特征 (25维) ──
     cog_features = None
     if eggnog_path and Path(eggnog_path).exists():
-        egg = pd.read_csv(eggnog_path, sep="\t", index_col=0, skiprows=4)
+        egg = pd.read_csv(eggnog_path, sep="\t", index_col=0)
         # 尝试不同列名
         cog_col = None
         for candidate in ["COG_category", "COG_cat", "cog", "COG"]:
@@ -122,9 +122,10 @@ def build_functional_features(
                 break
 
         if cog_col:
+            egg_unique = egg[~egg.index.duplicated(keep="first")]
             cog_features = {}
-            for gene_id in egg.index:
-                vec = _parse_eggnog_cog(egg.loc[gene_id, cog_col])
+            for gene_id in egg_unique.index:
+                vec = _parse_eggnog_cog(egg_unique.loc[gene_id, cog_col])
                 if vec.sum() > 0:
                     cog_features[gene_id] = vec
             n_cog_dim = len(COG_CATEGORIES)
@@ -138,16 +139,17 @@ def build_functional_features(
     # ── 2. GO 特征 (3维) ──
     go_features = None
     if eggnog_path and Path(eggnog_path).exists():
-        egg = pd.read_csv(eggnog_path, sep="\t", index_col=0, skiprows=4)
+        egg = pd.read_csv(eggnog_path, sep="\t", index_col=0)
         go_col = None
         for candidate in ["GOs", "GO_terms", "GO", "Gene_Ontology"]:
             if candidate in egg.columns:
                 go_col = candidate
                 break
         if go_col:
+            egg_unique = egg[~egg.index.duplicated(keep="first")]
             go_features = {}
-            for gene_id in egg.index:
-                vec = _parse_eggnog_go(egg.loc[gene_id, go_col])
+            for gene_id in egg_unique.index:
+                vec = _parse_eggnog_go(egg_unique.loc[gene_id, go_col])
                 go_features[gene_id] = vec
             feature_dims += 3
             print(f"[功能特征] GO: {go_col} → 3维")
@@ -158,16 +160,17 @@ def build_functional_features(
     # ── 3. KO 通路层级特征 (6维, 从 eggNOG KEGG_ko 列提取) ──
     ko_features = None
     if eggnog_path and Path(eggnog_path).exists():
-        egg = pd.read_csv(eggnog_path, sep="\t", index_col=0, skiprows=4)
+        egg = pd.read_csv(eggnog_path, sep="\t", index_col=0)
         ko_col = None
         for candidate in ["KEGG_ko", "KO", "kegg_ko", "ko", "KEGG_Orthology"]:
             if candidate in egg.columns:
                 ko_col = candidate
                 break
         if ko_col:
+            egg_unique = egg[~egg.index.duplicated(keep="first")]
             ko_features = {}
-            for gene_id in egg.index:
-                vec = _parse_ko_hierarchy(egg.loc[gene_id, ko_col])
+            for gene_id in egg_unique.index:
+                vec = _parse_ko_hierarchy(egg_unique.loc[gene_id, ko_col])
                 ko_features[gene_id] = vec
             feature_dims += 6
             print(f"[功能特征] KO (eggNOG KEGG_ko): {ko_col} → 6维")

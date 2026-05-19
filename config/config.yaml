@@ -37,7 +37,9 @@ host_removal:
 # ============================================
 rrna_removal:
   enabled: true
-  database: "sensitive"           # fast / default / sensitive (包含Rfam)
+  read_length: 125                # 测序读长 (bp)
+  threads: 2                      # RiboDetector 线程数 (不超过4, 过高会OOM)
+  chunk_size: 256                 # chunk_size×1024条reads/批次 (默认None=全部加载→OOM, 256≈1.5GB/进程)
 
 # ============================================
 # guide0模块 - 非参组装 (宏转录组de novo组装+基因预测+定量)
@@ -93,7 +95,7 @@ reference_based:
 # ============================================
 functional_annotation:
   enabled: true
-  sens_mode: "more-sensitive"   # eggNOG-mapper Diamond灵敏度: default/more-sensitive/very-sensitive
+  sens_mode: "sensitive"   # eggNOG-mapper Diamond灵敏度: default/sensitive/more-sensitive/very-sensitive
 
 # ============================================
 # Net模块 - 功能共表达网络分析 (策略一)

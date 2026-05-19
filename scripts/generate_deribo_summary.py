@@ -17,6 +17,9 @@ import gzip
 import re
 from pathlib import Path
 
+# 确保项目根目录在 PYTHONPATH 中，使 scripts 模块可导入
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from scripts.utils import parse_samples, ensure_dir, safe_main
 
 

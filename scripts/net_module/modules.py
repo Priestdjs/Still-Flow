@@ -365,10 +365,8 @@ def run_module_analysis(
     if out:
         out.mkdir(parents=True, exist_ok=True)
         assignments.to_csv(out / "module_assignments.tsv", sep="\t", index=False)
-        if not enrichment_df.empty:
-            enrichment_df.to_csv(out / "module_enrichment.tsv", sep="\t")
-        if not top_terms.empty:
-            top_terms.to_csv(out / "module_top_terms.tsv", sep="\t", index=False)
+        enrichment_df.to_csv(out / "module_enrichment.tsv", sep="\t")
+        top_terms.to_csv(out / "module_top_terms.tsv", sep="\t", index=False)
         bridges.to_csv(out / "bridge_genes.tsv", sep="\t", index=False)
         hubs.to_csv(out / "hub_genes.tsv", sep="\t", index=False)
         print(f"\n[保存] 分析结果 → {out}/")

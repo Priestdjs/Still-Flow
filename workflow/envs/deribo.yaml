@@ -1,14 +1,16 @@
-# DeRibo模块环境 - 使用sortmeRNA (HMM概率模型) 去除rRNA
+# DeRibo模块环境 - 使用RiboDetector深度学习模型去除rRNA
 name: deribo-env
 channels:
   - bioconda
   - conda-forge
   - defaults
 dependencies:
-  # rRNA去除 (HMM概率模型, 适合环境微生物)
-  - sortmerna>=4.3
-
-  # Python数据处理
+  # 深度学习rRNA检测 (ONNX推理, 物种无关, 无需参考数据库)
   - python>=3.10
+  - pytorch>=2.0
+  - pip
   - pandas
   - numpy
+  - tqdm
+  - pip:
+    - ribodetector>=0.3.0
