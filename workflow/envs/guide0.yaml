@@ -12,6 +12,7 @@ dependencies:
 
   # 深度归一化 (BBNorm, BBMap套件)
   - bbmap
+  - pigz
 
   # 基因预测
   - prodigal
