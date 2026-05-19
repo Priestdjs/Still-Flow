@@ -48,9 +48,8 @@ non_reference:
   enabled: true
 
   # BBNorm kmer深度归一化: 压缩高丰度冗余, 保留低丰度信号
-  # WSL2注意: Java I/O性能极差, 建议在原生Linux上启用
   bbnorm:
-    enabled: false
+    enabled: true
     target: 40          # 目标kmer覆盖深度 (x)
     mindepth: 2         # 最低kmer深度, 低于此值的稀有kmers被保留
 

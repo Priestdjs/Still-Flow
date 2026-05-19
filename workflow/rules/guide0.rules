@@ -32,10 +32,8 @@ rule bbnorm_normalize:
     threads: 4
     shell:
         "mkdir -p results/bbnorm/ && "
-        "pigz -d -c {input.r1} > /tmp/{wildcards.sample}_1.fq && "
-        "pigz -d -c {input.r2} > /tmp/{wildcards.sample}_2.fq && "
         "bbnorm.sh "
-        "in=/tmp/{wildcards.sample}_1.fq in2=/tmp/{wildcards.sample}_2.fq "
+        "in={input.r1} in2={input.r2} "
         "out=results/bbnorm/{wildcards.sample}_1_norm.fq "
         "out2=results/bbnorm/{wildcards.sample}_2_norm.fq "
         "target={params.target} mindepth={params.mindepth} "
@@ -43,8 +41,7 @@ rule bbnorm_normalize:
         "threads={threads} "
         "2> {log} && "
         "pigz -f results/bbnorm/{wildcards.sample}_1_norm.fq && "
-        "pigz -f results/bbnorm/{wildcards.sample}_2_norm.fq && "
-        "rm -f /tmp/{wildcards.sample}_1.fq /tmp/{wildcards.sample}_2.fq"
+        "pigz -f results/bbnorm/{wildcards.sample}_2_norm.fq"
 
 
 rule megahit_assembly:
