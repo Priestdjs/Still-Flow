@@ -1,24 +1,61 @@
 # guide0模块规则 - 非参组装模块
 # 使用MEGAHIT进行宏转录组组装，Prodigal进行基因预测，CD-HIT进行去冗余
+# BBNorm: 组装前kmer深度归一化, 压缩高丰度冗余, 保留低丰度信号
 # 所有参数优先从配置文件 config/config.yaml 读取
 
+# 上游reads选择逻辑 (DeRibo > host > trimmed)
+def _get_reads(sample, pair):
+    """返回最优先可用的上游reads路径: DeRibo > host > trimmed"""
+    if config.get("rrna_removal", {}).get("enabled", False):
+        return f"results/rrna_removed/{sample}_{pair}_clean.fq.gz"
+    elif config.get("host_removal", {}).get("enabled", False):
+        return f"results/host_removed/{sample}_{pair}_clean.fq.gz"
+    else:
+        return f"results/trimmed/{sample}_{pair}_trimmed.fq.gz"
+
+
+rule bbnorm_normalize:
+    """BBNorm kmer深度归一化: 压缩高覆盖区消除死结, 低覆盖区完整保留"""
+    input:
+        r1 = lambda w: _get_reads(w.sample, "1"),
+        r2 = lambda w: _get_reads(w.sample, "2"),
+    output:
+        r1_norm = "results/bbnorm/{sample}_1_norm.fq.gz",
+        r2_norm = "results/bbnorm/{sample}_2_norm.fq.gz",
+    params:
+        target   = lambda w: config["non_reference"]["bbnorm"]["target"],
+        mindepth = lambda w: config["non_reference"]["bbnorm"]["mindepth"],
+    conda:
+        "../envs/guide0.yaml"
+    log:
+        "logs/bbnorm/{sample}.log"
+    threads: 4
+    shell:
+        "mkdir -p results/bbnorm/ && "
+        "bbnorm.sh "
+        "in={input.r1} in2={input.r2} "
+        "out=results/bbnorm/{wildcards.sample}_1_norm.fq "
+        "out2=results/bbnorm/{wildcards.sample}_2_norm.fq "
+        "target={params.target} mindepth={params.mindepth} "
+        "threads={threads} "
+        "2> {log} && "
+        "gzip -f results/bbnorm/{wildcards.sample}_1_norm.fq && "
+        "gzip -f results/bbnorm/{wildcards.sample}_2_norm.fq"
+
+
 rule megahit_assembly:
-    """使用MEGAHIT进行宏转录组组装"""
+    """使用MEGAHIT进行宏转录组组装 (可选BBNorm前置)"""
     input:
         r1 = lambda w: (
-            f"results/rrna_removed/{w.sample}_1_clean.fq.gz"
-            if config.get("rrna_removal", {}).get("enabled", False)
-            else (f"results/host_removed/{w.sample}_1_clean.fq.gz"
-                  if config.get("host_removal", {}).get("enabled", False)
-                  else f"results/trimmed/{w.sample}_1_trimmed.fq.gz")
+            f"results/bbnorm/{w.sample}_1_norm.fq.gz"
+            if config.get("non_reference", {}).get("bbnorm", {}).get("enabled", False)
+            else _get_reads(w.sample, "1")
         ),
         r2 = lambda w: (
-            f"results/rrna_removed/{w.sample}_2_clean.fq.gz"
-            if config.get("rrna_removal", {}).get("enabled", False)
-            else (f"results/host_removed/{w.sample}_2_clean.fq.gz"
-                  if config.get("host_removal", {}).get("enabled", False)
-                  else f"results/trimmed/{w.sample}_2_trimmed.fq.gz")
-        )
+            f"results/bbnorm/{w.sample}_2_norm.fq.gz"
+            if config.get("non_reference", {}).get("bbnorm", {}).get("enabled", False)
+            else _get_reads(w.sample, "2")
+        ),
     output:
         contigs = "results/assembly/{sample}/contigs.fa"
     params:

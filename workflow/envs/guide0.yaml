@@ -10,6 +10,9 @@ dependencies:
   - megahit
   - cd-hit
 
+  # 深度归一化 (BBNorm, BBMap套件)
+  - bbmap
+
   # 基因预测
   - prodigal
 

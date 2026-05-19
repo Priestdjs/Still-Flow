@@ -47,6 +47,12 @@ rrna_removal:
 non_reference:
   enabled: true
 
+  # BBNorm kmer深度归一化: 压缩高丰度冗余, 保留低丰度信号
+  bbnorm:
+    enabled: true
+    target: 40          # 目标kmer覆盖深度 (x)
+    mindepth: 2         # 最低kmer深度, 低于此值的稀有kmers被保留
+
   assembly:
     min_contig_length: 500
     kmer_list: [21, 29, 39, 59, 79, 99, 119]  # 最大k-mer应 ≤ reads长度的2/3
