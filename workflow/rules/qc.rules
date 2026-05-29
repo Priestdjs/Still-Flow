@@ -11,13 +11,19 @@ rule fastqc_raw:
         "results/fastqc_raw/{sample}_1_fastqc.zip",
         "results/fastqc_raw/{sample}_2_fastqc.html",
         "results/fastqc_raw/{sample}_2_fastqc.zip"
+    params:
+        java_heap = lambda w: config.get("qc", {}).get("fastqc_java_heap_mb", 4096)
     conda:
         "../envs/qc.yaml"
     log:
         "../logs/fastqc/{sample}.log"
+    threads: lambda w: config.get("qc", {}).get("threads", 1)
+    resources:
+        mem_mb = lambda w: config.get("qc", {}).get("fastqc_mem_mb", 8192)
     shell:
         "mkdir -p results/fastqc_raw/ && "
-        "fastqc {input.r1} {input.r2} -o results/fastqc_raw/ -t 1 2> {log}"
+        "export _JAVA_OPTIONS=\"-Xmx{params.java_heap}m\" && "
+        "fastqc {input.r1} {input.r2} -o results/fastqc_raw/ -t {threads} 2> {log}"
 
 
 rule fastp_trim:
@@ -26,8 +32,8 @@ rule fastp_trim:
         r1 = "data/raw/{sample}_1.fastq.gz",
         r2 = "data/raw/{sample}_2.fastq.gz"
     output:
-        r1_trimmed = "results/trimmed/{sample}_1_trimmed.fq.gz",
-        r2_trimmed = "results/trimmed/{sample}_2_trimmed.fq.gz",
+        r1_trimmed = temp("results/trimmed/{sample}_1_trimmed.fq.gz"),
+        r2_trimmed = temp("results/trimmed/{sample}_2_trimmed.fq.gz"),
         html = "results/trimmed/{sample}_fastp.html",
         json = "results/trimmed/{sample}_fastp.json"
     params:
@@ -37,6 +43,9 @@ rule fastp_trim:
         "../envs/qc.yaml"
     log:
         "../logs/fastp/{sample}.log"
+    threads: lambda w: config.get("qc", {}).get("threads", 1)
+    resources:
+        mem_mb = lambda w: config.get("qc", {}).get("fastp_mem_mb", 2048)
     shell:
         "mkdir -p results/trimmed/ && "
         "fastp -i {input.r1} -I {input.r2} "
@@ -45,6 +54,7 @@ rule fastp_trim:
         "-q {params.quality} "
         "-l {params.length} "
         "--detect_adapter_for_pe "
+        "-w {threads} "
         "2> {log}"
 
 
@@ -56,5 +66,7 @@ rule multiqc_report_qc:
         "results/fastqc_raw/multiqc_report.html"
     conda:
         "../envs/qc.yaml"
+    resources:
+        mem_mb = lambda w: config.get("qc", {}).get("multiqc_mem_mb", 4096)
     shell:
         "multiqc results/fastqc_raw/ -o results/fastqc_raw/ --filename multiqc_report.html --force"

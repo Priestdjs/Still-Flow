@@ -1,11 +1,13 @@
-# DeRibo模块环境 - 使用RiboDetector深度学习模型去除rRNA
+# DeRibo模块环境 - sortmeRNA + RiboDetector 双重去rRNA
 name: deribo-env
 channels:
-  - bioconda
   - conda-forge
+  - bioconda
   - defaults
 dependencies:
-  # 深度学习rRNA检测 (ONNX推理, 物种无关, 无需参考数据库)
+  # sortmeRNA HMM概率模型去rRNA (第一道过滤, 4.4.0避开了bioconda 4.3.7的AVX-512崩溃)
+  - conda-forge::sortmerna=4.4.0
+  # 深度学习rRNA检测 (ONNX推理, 物种无关, 第二道精细过滤)
   - python>=3.10
   - pytorch>=2.0
   - pip

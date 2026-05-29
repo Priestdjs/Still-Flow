@@ -36,6 +36,7 @@ def main():
     parser.add_argument("--enrichment", required=True)
     parser.add_argument("--adj_matrix", required=True)
     parser.add_argument("--species_table", help="物种表 (用于热图)")
+    parser.add_argument("--eggnog", help="eggNOG 注释文件 (用于关键基因功能标签)")
     parser.add_argument("--out_dir", required=True)
     args = parser.parse_args()
 
@@ -77,6 +78,7 @@ def main():
         enrichment_df=enrichment,
         output_dir=str(fig_dir),
         sig_df=sig_df,
+        eggnog_path=args.eggnog,
     )
 
     print(f"\n完成: 图表保存至 {fig_dir}/")

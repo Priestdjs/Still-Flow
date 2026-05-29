@@ -1,11 +1,33 @@
 # ============================================
 # 宏转录组分析流程 - 主配置文件
 # ============================================
+#
+# 运行命令 (profile 已内置 cores=4, mem_mb=32768, use-conda):
+#   snakemake -s workflow/snakefile --profile workflow/profile              # 完整流程
+#   snakemake -s workflow/snakefile --profile workflow/profile qc_targets   # 仅QC
+#   snakemake -s workflow/snakefile --profile workflow/profile host_targets # 仅Host
+#   snakemake -s workflow/snakefile --profile workflow/profile deribo_targets
+#   snakemake -s workflow/snakefile --profile workflow/profile guide0_targets
+#   snakemake -s workflow/snakefile --profile workflow/profile func_targets
+#   snakemake -s workflow/snakefile --profile workflow/profile net_targets
+#   bash run.sh              # 或一键脚本 (自动使用 profile)
+#   bash run.sh qc           # 一键脚本 + 指定模块
+#
+# 注意: MEGAHIT(14GB)和eggNOG(12GB)需独占内存, 这俩步骤不要与其他作业并行
+#       全局资源限制已提升至32GB, 可安全运行2个FastQC + 1个BBNorm并发
 
 # ============================================
 # 基础配置
 # ============================================
-samples: ["SRR6324907", "SRR6324957", "SRR6324912", "SRR6324971", "SRR6324965", "SRR6324897", "SRR6324890", "SRR6324942", "SRR6324970", "SRR6324910"]
+# PRJNA904281: 菜豆抗/感枯萎病根际宏转录组 (2026-05 切换)
+# 分组: RsC=抗病根际, ScC=感病根际
+samples: ["SRR22411045", "SRR22411044", "SRR22411033", "SRR22411022", "SRR22411021", "SRR22411020",
+          "SRR22411041", "SRR22411040", "SRR22411039", "SRR22411038", "SRR22411037", "SRR22411036"]
+
+# 实验分组 (用于Net模块组间比较)
+groups:
+  RsC: ["SRR22411045", "SRR22411044", "SRR22411033", "SRR22411022", "SRR22411021", "SRR22411020"]
+  ScC: ["SRR22411041", "SRR22411040", "SRR22411039", "SRR22411038", "SRR22411037", "SRR22411036"]
 
 # 分析模式: "non_reference" (非参组装), "reference_based" (含参组装), "both"
 analysis:
@@ -24,22 +46,40 @@ paths:
 qc:
   min_quality: 20      # Phred质量阈值 (Q20=1%错误率)
   min_length: 50       # 最短读长 (bp), 低于此值的reads被丢弃
+  threads: 1           # 单样本线程数 (FastQC/fastp均为单线程,I/O密集型)
+  fastqc_mem_mb: 8192  # FastQC Snakemake资源上限 (调度用, 含JVM堆+非堆)
+  fastqc_java_heap_mb: 4096  # FastQC JVM -Xmx (降至4GB, 典型宏转录组FASTQ足够)
+  fastp_mem_mb: 12288  # fastp最大内存 (12GB, 在24GB全局下限制最多2路并发)
+  multiqc_mem_mb: 4096 # MultiQC汇总报告内存 (解析24个大型FastQC zip文件需2-4GB)
+  # 调度安全 (全局24GB): 最多允许 2×fastp(12288) = 24576 = 24GB
+  #          或 1×FastQC(8192) + 1×fastp(12288) = 20480 < 24576
 
 # ============================================
 # Host模块 - bowtie2去除宿主DNA/RNA (植物/动物)
 # ============================================
 host_removal:
-  enabled: false                                   # 默认禁用, 用户需提供参考基因组
-  genome: "references/host/host_genome.fa"          # 宿主参考基因组路径
+  enabled: true                                    # 启用bowtie2去除白芸豆宿主reads
+  genome: "references/host/host_genome.fa"          # 宿主参考基因组路径 (Phaseolus vulgaris G19833 v2.0, 538Mb)
+  threads: 4                                       # bowtie2比对线程数 (索引加载~4GB, --very-sensitive)
+  filter_mem_mb: 6144                              # bowtie2过滤内存 (索引4GB + 比对缓存2GB)
+  index_mem_mb: 12288                              # bowtie2-build索引构建内存 (--large-index, 538Mb基因组)
 
 # ============================================
-# DeRibo模块 - sortmeRNA去除rRNA (HMM概率模型)
+# DeRibo模块 - sortmeRNA + RiboDetector 双重去rRNA
+# sortmeRNA: HMM概率模型, 基于参考数据库 (第一道粗筛)
+# RiboDetector: ONNX深度学习, 物种无关 (第二道精细过滤)
 # ============================================
 rrna_removal:
   enabled: true
   read_length: 125                # 测序读长 (bp)
   threads: 2                      # RiboDetector 线程数 (不超过4, 过高会OOM)
   chunk_size: 256                 # chunk_size×1024条reads/批次 (默认None=全部加载→OOM, 256≈1.5GB/进程)
+
+  # sortmeRNA HMM去rRNA (第一道)
+  sortmerna:
+    ref_db: "references/rrna/smr_v4.3_default_db.fasta"  # smr_v4.3_default_db.fasta (均衡) | fast_db (快速) | sensitive_db (敏感)
+    threads: 2                    # 线程数 (降至2避免内存竞争)
+    mem_mb: 4096                  # sortmerna索引构建/过滤内存 (MB)
 
 # ============================================
 # guide0模块 - 非参组装 (宏转录组de novo组装+基因预测+定量)
@@ -50,13 +90,23 @@ non_reference:
   # BBNorm kmer深度归一化: 压缩高丰度冗余, 保留低丰度信号
   bbnorm:
     enabled: true
-    target: 40          # 目标kmer覆盖深度 (x)
+    target: 100         # 目标kmer覆盖深度 (x) — 放宽以减少低丰度reads丢失
     mindepth: 2         # 最低kmer深度, 低于此值的稀有kmers被保留
+    threads: 2          # BBMap线程数 (Java, 内存大户)
+    java_heap_mb: 4096  # BBNorm Java堆内存 (-Xmx直接传给bbnorm.sh, 防止自动检测覆盖)
+    mem_mb: 8192        # BBNorm总内存上限 (Java堆4GB + k-mer哈希表~3GB + 线程/本地开销~1GB)
 
   assembly:
     min_contig_length: 500
-    kmer_list: [21, 29, 39, 59, 79, 99, 119]  # 最大k-mer应 ≤ reads长度的2/3
+    kmer_list: [29, 39, 59, 79, 99, 119]  # MEGAHIT要求奇数k,最小k=29
     presets: "meta-sensitive"                   # MEGAHIT预设参数组
+    threads: 4           # MEGAHIT线程数 (de Bruijn图构建)
+    mem_mb: 18432        # MEGAHIT内存上限 (实际 --memory 0.75 × 24GB WSL2 ≈ 18GB)
+
+  # CD-HIT去冗余
+  cdhit:
+    mem_mb: 12288        # CD-HIT内存上限 (-M参数, 原16000>系统15GB, 降至12GB)
+    threads: 4            # CD-HIT线程数
 
   gene_prediction:
     mode: "meta"          # meta=宏基因组模式, single=单基因组模式
@@ -65,6 +115,10 @@ non_reference:
     salmon_bin: "salmon-latest_linux_x86_64/bin/salmon"
     min_tpm: 1.0          # 低丰度过滤: 最小TPM
     min_counts: 10         # 低丰度过滤: 最小read计数
+    threads: 4             # Salmon线程数 (索引构建+定量)
+    index_mem_mb: 8192    # Salmon索引构建内存 (泛基因集可能很大)
+    quant_mem_mb: 4096    # Salmon定量内存
+    min_score_fraction: 0.50         # 比对分数阈值 (默认0.65, 降低可提高回帖率)
 
 # ============================================
 # guide1模块 - 含参组装 (宏基因组binning+分箱+MAGs)
@@ -102,6 +156,9 @@ reference_based:
 functional_annotation:
   enabled: true
   sens_mode: "sensitive"   # eggNOG-mapper Diamond灵敏度: default/sensitive/more-sensitive/very-sensitive
+  threads: 4               # eggNOG/Diamond线程数 (降至4, 原8会触发并行内存竞争)
+  mem_mb: 12288            # eggNOG内存上限 (Diamond加载eggNOG蛋白数据库~10GB)
+  diamond_block_size: 1.0  # Diamond块大小 (默认2.0, 降至1.0减少内存)
 
 # ============================================
 # Net模块 - 功能共表达网络分析 (策略一)

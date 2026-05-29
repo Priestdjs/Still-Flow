@@ -40,21 +40,15 @@ SAMPLES = config["samples"]
 # 动态输入函数 — 根据配置返回需要的所有输出文件
 # ============================================
 def get_all_inputs():
-    """根据分析模式返回需要的输入文件"""
+    """根据分析模式返回需要的输入文件 (temp标记的中间文件不列入, Snakemake自动追踪)"""
     inputs = []
 
-    # QC模块 - 始终运行
-    inputs.extend(expand(
-        f"{RESULTS_DIR}/trimmed/{{sample}}_1_trimmed.fq.gz", sample=SAMPLES
-    ))
+    # QC模块 - 始终运行 (trimmed reads 已标记 temp, 由 host_filter/sortmerna 消费后自动删除)
 
-    # Host模块 - 如果启用
-    if config.get("host_removal", {}).get("enabled", False):
-        inputs.extend(expand(
-            f"{RESULTS_DIR}/host_removed/{{sample}}_1_clean.fq.gz", sample=SAMPLES
-        ))
+    # Host模块 - 如果启用 (host_removed reads 已标记 temp, 由 sortmerna 消费后自动删除)
 
     # DeRibo模块 - 如果启用
+    # 注意: rrna_removed clean reads 非 temp, 被 bbnorm + salmon 共用, 保留
     if config.get("rrna_removal", {}).get("enabled", False):
         inputs.extend(expand(
             f"{RESULTS_DIR}/rrna_removed/{{sample}}_1_clean.fq.gz", sample=SAMPLES
@@ -240,7 +234,7 @@ rule net_targets:
         f"{RESULTS_DIR}/network/degree_distribution.tsv",
         f"{RESULTS_DIR}/network/keystone_species.tsv",
         f"{RESULTS_DIR}/network/figures/embedding_umap.pdf",
-        f"{RESULTS_DIR}/network/figures/module_network.pdf",
+        f"{RESULTS_DIR}/network/figures/keystone_circos_gsage.pdf",
         f"{RESULTS_DIR}/network/figures/enrichment_heatmap.pdf",
 
 

@@ -1,12 +1,13 @@
 #!/bin/bash
 # Wrapper: run Diamond (fast, no iterate) then eggNOG annotation
-# Usage: run_eggnog.sh <input.faa> <output_prefix> <data_dir> <threads>
+# Usage: run_eggnog.sh <input.faa> <output_prefix> <data_dir> <threads> [block_size]
 set -euo pipefail
 
 INPUT="$1"
 OUT_PREFIX="$2"
 DATA_DIR="$3"
 THREADS="${4:-4}"
+BLOCK_SIZE="${5:-1.0}"
 OUT_DIR=$(dirname "$OUT_PREFIX")
 mkdir -p "$OUT_DIR"
 
@@ -15,7 +16,7 @@ SEED_FILE="${OUT_PREFIX}.emapper.seed_orthologs"
 ANN_FILE="${OUT_PREFIX}.tsv"
 
 # Step 1: Diamond blastp (fast mode, no iterate)
-echo "[1/2] Running Diamond blastp (fast)..."
+echo "[1/2] Running Diamond blastp (fast, block-size=$BLOCK_SIZE)..."
 diamond blastp \
   -d "${DATA_DIR}/eggnog_proteins.dmnd" \
   -q "$INPUT" \
@@ -23,6 +24,7 @@ diamond blastp \
   --fast \
   -e 0.001 \
   -k 3 \
+  --block-size "$BLOCK_SIZE" \
   --tmpdir /tmp \
   --outfmt 6 qseqid sseqid evalue bitscore qstart qend sstart send pident qcovhsp scovhsp \
   -o "$HITS_FILE"

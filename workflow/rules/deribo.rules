@@ -1,9 +1,47 @@
-# DeRibo模块规则 - 使用RiboDetector (深度学习) 去除rRNA
-# RiboDetector使用ONNX神经网络模型, 物种无关, 适合环境宏转录组
-# 无需rRNA参考数据库, 纯Python+PyTorch推理, WSL2兼容
+# DeRibo模块规则 - sortmeRNA (HMM) + RiboDetector (深度学习) 双重去rRNA
+#
+# 流程: trimmed reads → sortmeRNA (粗筛/参考库比对) → RiboDetector (精细/物种无关) → clean reads
+#
+# sortmeRNA: 基于rRNA参考数据库的HMM概率模型, 去除大部分已知rRNA
+# RiboDetector: ONNX神经网络模型, 物种无关, 捕捉sortmeRNA漏掉的rRNA
 
-rule ribodetector_filter:
-    """使用RiboDetector深度学习模型去除rRNA (双端模式)"""
+# ═══════════════════════════════════════════════════
+# sortmeRNA 索引构建 (仅需运行一次)
+# ═══════════════════════════════════════════════════
+rule sortmerna_index:
+    """为sortmeRNA构建rRNA参考数据库索引 (持久化到references/rrna/idx/)"""
+    input:
+        ref_db = lambda w: config.get("rrna_removal", {}).get("sortmerna", {}).get("ref_db", "references/rrna/smr_v4.3_default_db.fasta")
+    output:
+        sentinel = touch("references/rrna/idx/.index_complete")
+    params:
+        idx_dir = "references/rrna/idx",
+        mem_mb = lambda w: config.get("rrna_removal", {}).get("sortmerna", {}).get("mem_mb", 4096)
+    conda:
+        "../envs/deribo.yaml"
+    log:
+        "logs/sortmerna/index.log"
+    resources:
+        mem_mb = lambda w: config.get("rrna_removal", {}).get("sortmerna", {}).get("mem_mb", 4096)
+    shell:
+        "mkdir -p {params.idx_dir} && "
+        "printf '@dummy\\nACGTACGT\\n+\\nIIIIIIII\\n' > /tmp/sortmerna_idx_dummy.fq && "
+        "sortmerna "
+        "--ref {input.ref_db} "
+        "--reads /tmp/sortmerna_idx_dummy.fq "
+        "--idx-dir {params.idx_dir} "
+        "--index 1 "
+        "--workdir /tmp/sortmerna_idx_tmp "
+        "-m {params.mem_mb} "
+        "2>&1 | tee {log} && "
+        "rm -rf /tmp/sortmerna_idx_dummy.fq /tmp/sortmerna_idx_tmp"
+
+
+# ═══════════════════════════════════════════════════
+# sortmeRNA 去rRNA (第一道: 参考数据库比对)
+# ═══════════════════════════════════════════════════
+rule sortmerna_filter:
+    """使用sortmeRNA HMM模型去除已知rRNA (双端模式)"""
     input:
         r1 = lambda w: f"results/host_removed/{w.sample}_1_clean.fq.gz"
              if config.get("host_removal", {}).get("enabled", False)
@@ -11,6 +49,48 @@ rule ribodetector_filter:
         r2 = lambda w: f"results/host_removed/{w.sample}_2_clean.fq.gz"
              if config.get("host_removal", {}).get("enabled", False)
              else f"results/trimmed/{w.sample}_2_trimmed.fq.gz",
+        index = "references/rrna/idx/.index_complete"
+    output:
+        r1_clean = "results/rrna_removed/{sample}_sortmerna_1.fq.gz",
+        r2_clean = "results/rrna_removed/{sample}_sortmerna_2.fq.gz"
+    params:
+        ref_db = lambda w: config.get("rrna_removal", {}).get("sortmerna", {}).get("ref_db", "references/rrna/smr_v4.3_default_db.fasta"),
+        threads = lambda w: config.get("rrna_removal", {}).get("sortmerna", {}).get("threads", 2)
+    conda:
+        "../envs/deribo.yaml"
+    log:
+        "logs/sortmerna/{sample}.log"
+    threads: lambda w: config.get("rrna_removal", {}).get("sortmerna", {}).get("threads", 2)
+    resources:
+        mem_mb = lambda w: config.get("rrna_removal", {}).get("sortmerna", {}).get("mem_mb", 4096)
+    shell:
+        "mkdir -p results/rrna_removed/ logs/sortmerna/ && "
+        "sortmerna "
+        "--ref {params.ref_db} "
+        "--reads {input.r1} "
+        "--reads {input.r2} "
+        "--idx-dir references/rrna/idx "
+        "--index 0 "
+        "--no-best "
+        "--fastx "
+        "--other results/rrna_removed/{wildcards.sample}_tmp "
+        "--out2 "
+        "--threads {threads} "
+        "--workdir results/rrna_removed/{wildcards.sample}_sortmerna_tmp "
+        "2>&1 | tee {log} && "
+        "mv results/rrna_removed/{wildcards.sample}_tmp_fwd.fq.gz {output.r1_clean} && "
+        "mv results/rrna_removed/{wildcards.sample}_tmp_rev.fq.gz {output.r2_clean} && "
+        "rm -rf results/rrna_removed/{wildcards.sample}_sortmerna_tmp"
+
+
+# ═══════════════════════════════════════════════════
+# RiboDetector 去rRNA (第二道: 深度学习精细过滤)
+# ═══════════════════════════════════════════════════
+rule ribodetector_filter:
+    """使用RiboDetector深度学习模型去除残留rRNA (双端模式)"""
+    input:
+        r1 = "results/rrna_removed/{sample}_sortmerna_1.fq.gz",
+        r2 = "results/rrna_removed/{sample}_sortmerna_2.fq.gz"
     output:
         r1_clean = "results/rrna_removed/{sample}_1_clean.fq.gz",
         r2_clean = "results/rrna_removed/{sample}_2_clean.fq.gz"
@@ -23,6 +103,9 @@ rule ribodetector_filter:
         "../envs/deribo.yaml"
     log:
         "logs/ribodetector/{sample}.log"
+    threads: lambda w: config.get("rrna_removal", {}).get("threads", 2)
+    resources:
+        mem_mb = 4096  # ONNX模型加载 + chunk缓冲区 (~1.5GB chunk + 模型)
     shell:
         "mkdir -p results/rrna_removed/ && "
         "ribodetector_cpu "
@@ -31,13 +114,16 @@ rule ribodetector_filter:
         "-o results/rrna_removed/{wildcards.sample}_1_clean.fq "
         "results/rrna_removed/{wildcards.sample}_2_clean.fq "
         "-e {params.ensure} "
-        "-t {params.threads} "
+        "-t {threads} "
         "--chunk_size {params.chunk_size} "
         "2> {log} && "
         "gzip -f results/rrna_removed/{wildcards.sample}_1_clean.fq && "
         "gzip -f results/rrna_removed/{wildcards.sample}_2_clean.fq"
 
 
+# ═══════════════════════════════════════════════════
+# 去rRNA摘要统计
+# ═══════════════════════════════════════════════════
 rule deribo_summary:
     """生成去rRNA摘要统计"""
     input:

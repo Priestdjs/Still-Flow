@@ -37,7 +37,12 @@ def generate_ko_matrix(tpm_file, eggnog_file, output_file):
         sys.exit(1)
 
     # 解析 eggNOG 注释，提取 KO 列
-    egg = pd.read_csv(eggnog_file, sep='\t', index_col=0, skiprows=4)
+    # 注意: eggNOG 输出中同一基因可能有多行 (匹配到多个 ortholog)，
+    # 因此不能使用 index_col=0，需按基因名去重
+    egg = pd.read_csv(eggnog_file, sep='\t')
+
+    # 基因名列名可能以 # 开头 (如 #query)
+    gene_col = egg.columns[0]
 
     # 尝试匹配 KO 列名 (eggNOG v5+ 使用 KEGG_ko)
     ko_col = None
@@ -52,14 +57,19 @@ def generate_ko_matrix(tpm_file, eggnog_file, output_file):
         pd.DataFrame().to_csv(output_file, sep='\t')
         return
 
-    # 构建 gene → KO 映射 (处理多个 KO 用逗号分隔的情况)
+    # 构建 gene → KO 映射
+    # 筛选有有效 KO 的行，去重取每个基因的第一个 KO
+    ko_df = egg[[gene_col, ko_col]].copy()
+    ko_df[ko_col] = ko_df[ko_col].fillna('').astype(str)
+    mask = ~ko_df[ko_col].isin(['', '-', 'NA', 'nan'])
+    ko_df = ko_df[mask].drop_duplicates(subset=[gene_col])
+
     gene_ko = {}
-    for gene_id in egg.index:
-        val = egg.loc[gene_id, ko_col]
-        if pd.isna(val) or val in ("-", "", "NA"):
-            continue
-        # 取第一个 KO (或按需展开为多行)
-        ko_str = str(val).split(",")[0].strip()
+    for _, row in ko_df.iterrows():
+        gene_id = row[gene_col]
+        ko_raw = row[ko_col]
+        # 取第一个 KO
+        ko_str = ko_raw.split(",")[0].strip()
         # 处理 "ko:K00001" 格式 → "K00001"
         if ':' in ko_str:
             ko_str = ko_str.split(':')[-1].strip()

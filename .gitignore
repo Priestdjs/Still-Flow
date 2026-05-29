@@ -1,7 +1,5 @@
 # Snakemake
-.snakemake/
-snakefile*
-*.smk
+**/.snakemake/
 
 # Conda
 .conda/
@@ -14,6 +12,7 @@ envs/
 # 结果和日志
 results/
 logs/
+workflow/logs/
 *.log
 
 # 数据和参考（大型文件）

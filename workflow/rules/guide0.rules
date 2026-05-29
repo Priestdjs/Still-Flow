@@ -17,33 +17,36 @@ def _get_reads(sample, pair):
 rule bbnorm_normalize:
     """BBNorm kmer深度归一化: 压缩高覆盖区消除死结, 低覆盖区完整保留"""
     input:
-        r1 = lambda w: _get_reads(w.sample, "1"),
-        r2 = lambda w: _get_reads(w.sample, "2"),
+        r1 = lambda w: ancient(_get_reads(w.sample, "1")),
+        r2 = lambda w: ancient(_get_reads(w.sample, "2")),
     output:
         r1_norm = "results/bbnorm/{sample}_1_norm.fq.gz",
         r2_norm = "results/bbnorm/{sample}_2_norm.fq.gz",
     params:
         target   = lambda w: config["non_reference"]["bbnorm"]["target"],
         mindepth = lambda w: config["non_reference"]["bbnorm"]["mindepth"],
+        java_heap = lambda w: config.get("non_reference", {}).get("bbnorm", {}).get("java_heap_mb", 4096),
     conda:
         "../envs/guide0.yaml"
     log:
         "logs/bbnorm/{sample}.log"
-    threads: 4
+    threads: lambda w: config.get("non_reference", {}).get("bbnorm", {}).get("threads", 2)
+    resources:
+        mem_mb = lambda w: config.get("non_reference", {}).get("bbnorm", {}).get("mem_mb", 6144)
     shell:
         "mkdir -p results/bbnorm/ && "
         "bbnorm.sh "
         "in={input.r1} "
         "out=results/bbnorm/{wildcards.sample}_1_tmp.fq "
         "target={params.target} mindepth={params.mindepth} "
-        "bits=16 prefilter=t "
+        "bits=16 passes=2 "
         "threads={threads} "
         "2> {log} && "
         "bbnorm.sh "
         "in={input.r2} "
         "out=results/bbnorm/{wildcards.sample}_2_tmp.fq "
         "target={params.target} mindepth={params.mindepth} "
-        "bits=16 prefilter=t "
+        "bits=16 passes=2 "
         "threads={threads} "
         "2>> {log} && "
         "repair.sh "
@@ -53,8 +56,8 @@ rule bbnorm_normalize:
         "out2=results/bbnorm/{wildcards.sample}_2_norm.fq "
         "repair && "
         "pigz -f results/bbnorm/{wildcards.sample}_1_norm.fq && "
-        "pigz -f results/bbnorm/{wildcards.sample}_2_norm.fq && "
-        "rm -f results/bbnorm/{wildcards.sample}_1_tmp.fq results/bbnorm/{wildcards.sample}_2_tmp.fq"
+        "pigz -f results/bbnorm/{wildcards.sample}_2_norm.fq ; "
+        "RET=$?; rm -f results/bbnorm/{wildcards.sample}_1_tmp.fq results/bbnorm/{wildcards.sample}_2_tmp.fq; exit $RET"
 
 
 rule megahit_assembly:
@@ -63,12 +66,12 @@ rule megahit_assembly:
         r1 = lambda w: (
             f"results/bbnorm/{w.sample}_1_norm.fq.gz"
             if config.get("non_reference", {}).get("bbnorm", {}).get("enabled", False)
-            else _get_reads(w.sample, "1")
+            else ancient(_get_reads(w.sample, "1"))
         ),
         r2 = lambda w: (
             f"results/bbnorm/{w.sample}_2_norm.fq.gz"
             if config.get("non_reference", {}).get("bbnorm", {}).get("enabled", False)
-            else _get_reads(w.sample, "2")
+            else ancient(_get_reads(w.sample, "2"))
         ),
     output:
         contigs = "results/assembly/{sample}/contigs.fa"
@@ -83,6 +86,9 @@ rule megahit_assembly:
         "../envs/guide0.yaml"
     log:
         "logs/megahit/{sample}.log"
+    threads: lambda w: config.get("non_reference", {}).get("assembly", {}).get("threads", 4)
+    resources:
+        mem_mb = lambda w: config.get("non_reference", {}).get("assembly", {}).get("mem_mb", 14336)
     shell:
         "rm -rf {params.outdir} && "
         "megahit -1 {input.r1} -2 {input.r2} "
@@ -90,7 +96,8 @@ rule megahit_assembly:
         "--k-list {params.kmer_list} "
         "--min-contig-len {params.min_contig_len} "
         "--presets {params.presets} "
-        "-t 4 2> {log} && "
+        "--memory 0.75 "
+        "-t {threads} 2> {log} && "
         "cp {params.outdir}/final.contigs.fa {output.contigs}"
 
 
@@ -126,17 +133,22 @@ rule cdhit_clustering:
     output:
         nr_aa = "results/nr_genecatalog/{sample}.nr.aa"
     params:
-        identity = 0.95
+        identity = 0.95,
+        cdhit_mem = lambda w: config.get("non_reference", {}).get("cdhit", {}).get("mem_mb", 12288),
+        cdhit_threads = lambda w: config.get("non_reference", {}).get("cdhit", {}).get("threads", 4),
     conda:
         "../envs/guide0.yaml"
     log:
         "logs/cdhit/{sample}.log"
+    threads: lambda w: config.get("non_reference", {}).get("cdhit", {}).get("threads", 4)
+    resources:
+        mem_mb = lambda w: config.get("non_reference", {}).get("cdhit", {}).get("mem_mb", 12288)
     shell:
         "if [ -s {input.genes_aa} ]; then "
         "mkdir -p results/nr_genecatalog/ && "
         "cd-hit -i {input.genes_aa} "
         "-o {output.nr_aa} "
-        "-c {params.identity} -T 8 -M 16000 2> {log}; "
+        "-c {params.identity} -T {threads} -M {params.cdhit_mem} 2> {log}; "
         "else "
         "touch {output.nr_aa}; "
         "fi"
@@ -154,17 +166,22 @@ rule combine_pangenome:
     params:
         identity = 0.95,
         samples = ",".join(config["samples"]),
-        results_dir = "results"
+        results_dir = "results",
+        cdhit_mem = lambda w: config.get("non_reference", {}).get("cdhit", {}).get("mem_mb", 12288),
+        cdhit_threads = lambda w: config.get("non_reference", {}).get("cdhit", {}).get("threads", 4),
     conda:
         "../envs/func.yaml"
     log:
         "logs/cdhit/pangenome.log"
+    threads: lambda w: config.get("non_reference", {}).get("cdhit", {}).get("threads", 4)
+    resources:
+        mem_mb = lambda w: config.get("non_reference", {}).get("cdhit", {}).get("mem_mb", 12288)
     shell:
-        "PYTHONPATH=/home/heaven/rna python /home/heaven/rna/scripts/merge_pangenome.py {params.samples} {params.results_dir} "
+        "PYTHONPATH=. python scripts/merge_pangenome.py {params.samples} {params.results_dir} "
         "{output.pangenome_aa} {output.pangenome_nt} && "
         "cd-hit -i {output.pangenome_aa} "
         "-o results/genecatalog/pangenome.aa "
-        "-c {params.identity} -T 8 -M 16000 2> {log} && "
+        "-c {params.identity} -T {threads} -M {params.cdhit_mem} 2> {log} && "
         "cp {output.pangenome_nt} results/genecatalog/pangenome.ffn"
 
 
@@ -182,6 +199,6 @@ rule assembly_qc:
     log:
         "logs/assembly_qc.log"
     shell:
-        "PYTHONPATH=/home/heaven/rna python /home/heaven/rna/scripts/assembly_stats.py "
+        "PYTHONPATH=. python scripts/assembly_stats.py "
         "{params.samples} {params.results_dir} "
         "results/assembly 2> {log}"

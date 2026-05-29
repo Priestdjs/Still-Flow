@@ -13,6 +13,8 @@ rule host_index:
         "../envs/host.yaml"
     log:
         "logs/host/index.log"
+    resources:
+        mem_mb = lambda w: config.get("host_removal", {}).get("index_mem_mb", 12288)
     shell:
         "mkdir -p {output.index} && "
         "bowtie2-build --large-index {params.genome_path} "
@@ -35,7 +37,9 @@ rule host_filter:
         "../envs/host.yaml"
     log:
         "logs/host/{sample}.log"
-    threads: 8
+    threads: lambda w: config.get("host_removal", {}).get("threads", 4)
+    resources:
+        mem_mb = lambda w: config.get("host_removal", {}).get("filter_mem_mb", 6144)
     shell:
         "mkdir -p results/host_removed/ && "
         "bowtie2 -x {params.idx} "

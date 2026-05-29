@@ -83,6 +83,25 @@ def parse_sortmerna_log(log_path):
     return stats
 
 
+def parse_ribodetector_log(log_path):
+    """从 RiboDetector 日志提取统计信息."""
+    stats = {"total_seqs": 0, "non_rRNA": 0, "rRNA": 0}
+    if not Path(log_path).exists():
+        return stats
+    with open(log_path, 'r') as f:
+        text = f.read()
+    m = re.search(r'Processed\s+(?:\x1b\[[0-9;]*m)*(\d+)(?:\x1b\[[0-9;]*m)*\s+sequences', text)
+    if m:
+        stats["total_seqs"] = int(m.group(1))
+    m = re.search(r'Detected\s+(?:\x1b\[[0-9;]*m)*(\d+)(?:\x1b\[[0-9;]*m)*\s+non-rRNA', text)
+    if m:
+        stats["non_rRNA"] = int(m.group(1))
+    m = re.search(r'Detected\s+(?:\x1b\[[0-9;]*m)*(\d+)(?:\x1b\[[0-9;]*m)*\s+rRNA', text)
+    if m:
+        stats["rRNA"] = int(m.group(1))
+    return stats
+
+
 def main():
     if len(sys.argv) != 4:
         print(__doc__)
@@ -97,51 +116,57 @@ def main():
     output_tsv = sys.argv[3]
 
     results_path = Path(results_dir)
+    project_root = Path(__file__).resolve().parent.parent
     ensure_dir(Path(output_tsv).parent)
 
-    # 写入表头
     header = [
-        "sample", "total_input_reads",
-        "non_rRNA_reads_final",
-        "rRNA_removed_reads",
-        "rRNA_removed_percent"
+        "sample", "total_input_reads", "sortmerna_rRNA_removed",
+        "ribodetector_rRNA_removed", "total_rRNA_removed_reads",
+        "non_rRNA_reads_final", "rRNA_removed_percent"
     ]
     with open(output_tsv, 'w') as f:
         f.write("\t".join(header) + "\n")
 
     for sample in samples:
-        # 统计修剪后 (输入) 的 reads 数
-        r1_trimmed = results_path / "trimmed" / f"{sample}_1_trimmed.fq.gz"
-        total_reads = count_fastq_reads(str(r1_trimmed))
+        # 从 sortmerna 日志获取输入 reads 和去除的 rRNA
+        smr_log = project_root / "logs" / "sortmerna" / f"{sample}.log"
+        total_reads = 0
+        smr_rrna = 0
+        if smr_log.exists():
+            with open(smr_log, 'r') as f:
+                text = f.read()
+            m = re.search(r'all_reads_count=\s*(\d+)', text)
+            if m:
+                total_reads = int(m.group(1))
+            matches = re.findall(r'total_aligned=\s*(\d+)', text)
+            if matches:
+                smr_rrna = int(matches[-1])
 
-        # 统计去 rRNA 后的 reads 数
+        # 从 RiboDetector 日志获取额外去除的 rRNA
+        rdr_log = project_root / "logs" / "ribodetector" / f"{sample}.log"
+        rdr_stats = parse_ribodetector_log(str(rdr_log))
+
+        # 统计最终 clean reads
         r1_clean = results_path / "rrna_removed" / f"{sample}_1_clean.fq.gz"
         clean_reads = count_fastq_reads(str(r1_clean))
 
-        removed_reads = total_reads - clean_reads
-
-        # 解析 sortmeRNA 日志获取更详细的统计
-        log_path = results_path.parent / "logs" / "sortmerna" / f"{sample}.log"
-        smr_stats = parse_sortmerna_log(str(log_path))
-
+        total_rrna = smr_rrna + rdr_stats["rRNA"]
         if total_reads > 0:
-            removed_pct = (removed_reads / total_reads) * 100
+            removed_pct = (total_rrna / total_reads) * 100
         else:
             removed_pct = 0.0
 
         row = [
-            sample, str(total_reads), str(clean_reads),
-            str(removed_reads), f"{removed_pct:.2f}"
+            sample, str(total_reads), str(smr_rrna),
+            str(rdr_stats["rRNA"]), str(total_rrna),
+            str(clean_reads), f"{removed_pct:.2f}"
         ]
         with open(output_tsv, 'a') as f:
             f.write("\t".join(row) + "\n")
 
-        extra = ""
-        if smr_stats["total"] > 0:
-            extra = (f", sortmeRNA: {smr_stats['total']} total, "
-                     f"{smr_stats['rRNA']} rRNA, {smr_stats['non_rRNA']} pass")
-        print(f"  {sample}: 输入={total_reads}, 保留={clean_reads}, "
-              f"去除={removed_reads} ({removed_pct:.2f}%){extra}")
+        print(f"  {sample}: 输入={total_reads}, "
+              f"sortmerna去除={smr_rrna}, RiboDetector去除={rdr_stats['rRNA']}, "
+              f"总去除={total_rrna} ({removed_pct:.2f}%), 保留={clean_reads}")
 
     print(f"\n统计报告: {output_tsv}")
     print(f"共处理 {len(samples)} 个样本")

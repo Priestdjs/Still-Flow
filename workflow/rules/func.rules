@@ -13,17 +13,21 @@ rule eggnog_annotate:
     params:
         out_prefix = "results/annotation/eggnog/pangenome_annotations",
         sens_mode = lambda w: config.get("functional_annotation", {}).get(
-            "sens_mode", "more-sensitive")
+            "sens_mode", "more-sensitive"),
+        block_size = lambda w: config.get("functional_annotation", {}).get(
+            "diamond_block_size", 1.0),
     conda:
         "../envs/func.yaml"
     log:
         "logs/eggnog/annotate.log"
-    threads: 8
+    threads: lambda w: config.get("functional_annotation", {}).get("threads", 4)
+    resources:
+        mem_mb = lambda w: config.get("functional_annotation", {}).get("mem_mb", 12288)
     shell:
         "bash /home/heaven/rna/scripts/run_eggnog.sh "
         "{input.pangenome_aa} {params.out_prefix} "
         "/home/heaven/miniconda3/lib/python3.13/site-packages/data "
-        "{threads} "
+        "{threads} {params.block_size} "
         "2> {log}"
 
 
@@ -37,9 +41,12 @@ rule salmon_index:
         salmon_bin = SALMON_BIN
     log:
         "logs/salmon/index.log"
+    threads: lambda w: config.get("non_reference", {}).get("quantification", {}).get("threads", 4)
+    resources:
+        mem_mb = lambda w: config.get("non_reference", {}).get("quantification", {}).get("index_mem_mb", 8192)
     shell:
         "{params.salmon_bin} index -t {input.pangenome_nt} -i {output.index_dir} "
-        "-k 31 -p 8 2> {log}"
+        "-k 31 -p {threads} 2> {log}"
 
 
 rule salmon_quantify:
@@ -64,13 +71,18 @@ rule salmon_quantify:
         quant_file = "results/quantification/{sample}/quant.sf"
     params:
         outdir = "results/quantification/{sample}/",
-        salmon_bin = SALMON_BIN
+        salmon_bin = SALMON_BIN,
+        minscore = lambda w: config.get("non_reference", {}).get("quantification", {}).get("min_score_fraction", 0.65)
     log:
         "logs/salmon/{sample}.log"
+    threads: lambda w: config.get("non_reference", {}).get("quantification", {}).get("threads", 4)
+    resources:
+        mem_mb = lambda w: config.get("non_reference", {}).get("quantification", {}).get("quant_mem_mb", 4096)
     shell:
         "{params.salmon_bin} quant -i {input.index_dir} -l A "
         "-1 {input.r1} -2 {input.r2} "
-        "-o {params.outdir} --minAssignedFrags 1 --gcBias -p 8 2> {log}"
+        "-o {params.outdir} --minScoreFraction {params.minscore} "
+        "--minAssignedFrags 1 --gcBias -p {threads} 2> {log}"
 
 
 rule generate_count_matrix:

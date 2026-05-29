@@ -26,7 +26,7 @@ warnings.filterwarnings("ignore")
 def reduce_umap(
     embeddings: np.ndarray,
     n_components: int = 2,
-    n_neighbors: int = 15,
+    n_neighbors: int = 30,
     random_state: int = 42,
 ) -> np.ndarray:
     """UMAP 降维 → 2D 坐标 (用于可视化)"""
@@ -35,7 +35,7 @@ def reduce_umap(
         reducer = umap.UMAP(
             n_components=n_components,
             n_neighbors=min(n_neighbors, embeddings.shape[0] - 1),
-            min_dist=0.1,
+            min_dist=0.3,
             metric="cosine",
             random_state=random_state,
         )
@@ -186,7 +186,10 @@ def module_enrichment(
         # Mann-Whitney U test for each feature dimension
         p_values = np.ones(len(feat_names))
         for i in range(len(feat_names)):
-            if np.all(mod_values[:, i] == bg_values[:, i]):
+            # 检查两个组是否所有值都相同 (不支持不同大小数组直接 == )
+            mv = mod_values[:, i]
+            bv = bg_values[:, i]
+            if (np.std(mv) == 0 and np.std(bv) == 0 and mv[0] == bv[0]):
                 p_values[i] = 1.0
             else:
                 try:

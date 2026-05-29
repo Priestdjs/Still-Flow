@@ -1,0 +1,11 @@
+# Snakemake Profile — 无需每次手打 CLI 参数
+# 用法: snakemake -s workflow/snakefile --profile workflow/profile
+#       snakemake -s workflow/snakefile --profile workflow/profile qc_targets
+#
+# 对应的命令行等价:
+#   snakemake --cores 4 --resources mem_mb=24576 --use-conda
+
+cores: 4
+use-conda: true
+resources:
+  mem_mb: 24576

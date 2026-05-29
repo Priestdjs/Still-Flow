@@ -135,15 +135,43 @@ def train_graphsage(
     best_emb = None
     no_improve = 0
 
+    # 收集正负边索引
+    pos_edges = np.argwhere(adj_binary > 0)
+    neg_candidates = np.argwhere(adj_binary == 0)
+    n_pos = len(pos_edges)
+    neg_sample_size = min(n_pos * 3, len(neg_candidates))  # 负样本=正样本×3
+
+    if n_pos == 0:
+        if verbose:
+            print("[GraphSAGE] 无边, 返回 PCA 初始化嵌入")
+        u, s, _ = np.linalg.svd(node_features, full_matrices=False)
+        k = min(embedding_dim, s.shape[0])
+        emb = (u[:, :k] * s[:k]) if k > 0 else np.zeros((n, embedding_dim))
+        if emb.shape[1] < embedding_dim:
+            emb = np.pad(emb, ((0, 0), (0, embedding_dim - emb.shape[1])))
+        return emb.astype(np.float32)
+
     for epoch in range(epochs):
         model.train()
         optimizer.zero_grad()
 
         h = model(x, adj_norm_t)
 
-        # 邻接矩阵重建: sigmoid(h_i · h_j)
-        recon = torch.sigmoid(h @ h.t())
-        loss = torch.nn.functional.binary_cross_entropy(recon, adj_t)
+        # 负采样: 随机选取 neg_sample_size 个负边
+        neg_idx = np.random.choice(len(neg_candidates), size=neg_sample_size, replace=False)
+        neg_edges = neg_candidates[neg_idx]
+
+        # 正边分数
+        pos_scores = torch.sigmoid((h[pos_edges[:, 0]] * h[pos_edges[:, 1]]).sum(dim=1))
+        pos_targets = torch.ones(len(pos_edges), device=device)
+        pos_loss = torch.nn.functional.binary_cross_entropy(pos_scores, pos_targets)
+
+        # 负边分数
+        neg_scores = torch.sigmoid((h[neg_edges[:, 0]] * h[neg_edges[:, 1]]).sum(dim=1))
+        neg_targets = torch.zeros(len(neg_edges), device=device)
+        neg_loss = torch.nn.functional.binary_cross_entropy(neg_scores, neg_targets)
+
+        loss = pos_loss + neg_loss
 
         # L2 正则
         l2 = sum(p.pow(2.0).sum() for p in model.parameters())
@@ -163,7 +191,8 @@ def train_graphsage(
             no_improve += 1
 
         if verbose and (epoch + 1) % 100 == 0:
-            print(f"  [GraphSAGE] epoch {epoch+1}/{epochs} | loss={total_loss.item():.4f}")
+            print(f"  [GraphSAGE] epoch {epoch+1}/{epochs} | pos_loss={pos_loss.item():.4f} "
+                  f"neg_loss={neg_loss.item():.4f} | total={total_loss.item():.4f}")
 
         if no_improve >= patience:
             if verbose:

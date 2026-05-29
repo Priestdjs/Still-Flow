@@ -147,7 +147,7 @@ rule analyze_module_topology:
 
 # ── Rule 6: 可视化 ────────────────────────────────────────
 rule visualize_modules:
-    """嵌入空间 UMAP 图 + 模块网络图 + 富集热图"""
+    """嵌入空间 UMAP 图 + 关键基因子网络图 + 富集热图"""
     input:
         umap_coords        = f"{RESULTS_DIR}/network/functional_modules/umap_coords.tsv",
         module_assignments = f"{RESULTS_DIR}/network/functional_modules/module_assignments.tsv",
@@ -155,7 +155,7 @@ rule visualize_modules:
         adj_matrix         = f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
     output:
         embedding_umap     = f"{RESULTS_DIR}/network/figures/embedding_umap.pdf",
-        module_network     = f"{RESULTS_DIR}/network/figures/module_network.pdf",
+        module_network     = f"{RESULTS_DIR}/network/figures/keystone_circos_gsage.pdf",
         enrichment_heatmap = f"{RESULTS_DIR}/network/figures/enrichment_heatmap.pdf",
     conda:
         "../envs/net.yaml"
@@ -166,5 +166,6 @@ rule visualize_modules:
         "--module_assignments {input.module_assignments} "
         "--enrichment {input.module_enrichment} "
         "--adj_matrix {input.adj_matrix} "
+        "--eggnog {RESULTS_DIR}/annotation/eggnog/pangenome_annotations.tsv "
         "--out_dir {RESULTS_DIR}/network "
         "2> {log}"
