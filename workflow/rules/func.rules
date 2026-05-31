@@ -127,6 +127,86 @@ rule filter_low_abundance:
         "{output.filtered_count} {output.filtered_tpm}"
 
 
+# ── 网络分析数据准备 (CDS + MAD高变异筛选, 土壤宏转录组专用) ──
+rule prepare_network_input:
+    """为网络分析准备输入: CDS仅蛋白编码 + 去噪 + MAD高变异"""
+    input:
+        tpm      = f"{RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv",
+        cds_list = f"{RESULTS_DIR}/genecatalog/pangenome.aa",
+        metadata = f"{RESULTS_DIR}/../data/metadata.csv",
+    output:
+        species_table = f"{RESULTS_DIR}/network/species_table_filtered.tsv",
+        species_norm  = f"{RESULTS_DIR}/network/species_table_norm.tsv",
+    params:
+        top_n = lambda w: config.get("network_analysis", {}).get("preprocessing", {}).get("top_n", 2500),
+    conda:
+        "../envs/net.yaml"
+    log:  f"{LOGS_DIR}/network/prepare.log"
+    shell:
+        "python scripts/prepare_network_input.py "
+        "--tpm {input.tpm} --cds_list {input.cds_list} "
+        "--metadata {input.metadata} "
+        "--output {output.species_table} "
+        "--top_n {params.top_n} "
+        "2> {log}"
+
+
+# ── 物种级 eggNOG 注释 ──
+rule eggnog_annotate_species:
+    """对 species_table 基因做 eggNOG 功能注释"""
+    input:
+        species_table = f"{RESULTS_DIR}/network/species_table_filtered.tsv",
+        pangenome_aa  = f"{RESULTS_DIR}/genecatalog/pangenome.aa",
+    output:
+        annotations = f"{RESULTS_DIR}/annotation/eggnog/species_annotations.tsv",
+        query_faa   = "/tmp/species_query.faa",  # 供 pfam_annotate 复用
+    params:
+        out_prefix = f"{RESULTS_DIR}/annotation/eggnog/species_annotations",
+        sens_mode = lambda w: config.get("functional_annotation", {}).get("sens_mode", "more-sensitive"),
+        block_size = lambda w: config.get("functional_annotation", {}).get("diamond_block_size", 1.0),
+    conda:
+        "../envs/func.yaml"
+    log:
+        f"{LOGS_DIR}/eggnog/species_annotate.log"
+    threads: lambda w: config.get("functional_annotation", {}).get("threads", 4)
+    resources:
+        mem_mb = lambda w: config.get("functional_annotation", {}).get("mem_mb", 12288)
+    shell:
+        "mkdir -p {RESULTS_DIR}/annotation/eggnog && "
+        "python scripts/extract_species_sequences.py "
+        "--species_table {input.species_table} "
+        "--pangenome_aa {input.pangenome_aa} "
+        "--output /tmp/species_query.faa 2>> {log} && "
+        "bash /home/heaven/rna/scripts/run_eggnog.sh "
+        "/tmp/species_query.faa {params.out_prefix} "
+        "/home/heaven/miniconda3/lib/python3.13/site-packages/data "
+        "{threads} {params.block_size} "
+        "2>> {log}"
+
+
+# ── Pfam 结构域注释 (补充 eggNOG, 对远缘序列更灵敏) ──
+rule pfam_annotate:
+    """对 species_table 基因做 Pfam HMM 结构域注释"""
+    input:
+        query_faa = "/tmp/species_query.faa",
+        pfam_db   = "/home/heaven/references/pfam/Pfam-A.hmm",
+    output:
+        domtbl = f"{RESULTS_DIR}/annotation/eggnog/species_pfam.pfam.domtbl",
+    params:
+        out_prefix = f"{RESULTS_DIR}/annotation/eggnog/species_pfam",
+    conda:
+        "../envs/func.yaml"
+    log:
+        f"{LOGS_DIR}/eggnog/pfam.log"
+    threads: lambda w: config.get("functional_annotation", {}).get("threads", 4)
+    resources:
+        mem_mb = lambda w: config.get("functional_annotation", {}).get("mem_mb", 12288)
+    shell:
+        "bash /home/heaven/rna/scripts/run_pfam.sh "
+        "{input.query_faa} {params.out_prefix} "
+        "{input.pfam_db} {threads} 2> {log}"
+
+
 rule generate_cog_abundance:
     """生成COG丰度矩阵 (需要先运行eggNOG注释)"""
     input:

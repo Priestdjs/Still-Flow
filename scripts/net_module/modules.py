@@ -210,13 +210,13 @@ def module_enrichment(
         row.update({feat_names[i]: enrichment[i] for i in range(len(feat_names))})
         enrichment_rows.append(row)
 
-        # Top-N: sort by enrichment (desc), report if FDR significant
-        sorted_idx = np.argsort(enrichment)[::-1]
+        # Top-N: sort by abs log2 fold-change, report if FDR significant (both enriched & depleted)
+        sorted_idx = np.argsort(np.abs(np.log2(np.clip(enrichment, 1e-6, None))))[::-1]
         rank = 0
         for idx in sorted_idx:
-            if rank >= top_n_terms * 2:  # look at more candidates
+            if rank >= top_n_terms * 2:
                 break
-            if enrichment[idx] > 1.0 and p_corrected[idx] < alpha:
+            if p_corrected[idx] < alpha:
                 rank += 1
                 top_terms_data.append({
                     "module": mod,

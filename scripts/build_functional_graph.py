@@ -28,14 +28,15 @@ from net_module.graphsage import train_graphsage
 
 def main():
     parser = argparse.ArgumentParser(description="Net模块: 功能图嵌入")
-    parser.add_argument("--eggnog", help="eggNOG 注释文件 (TSV, 含 COG+GO+KEGG_ko 列)")
-    parser.add_argument("--species_list", required=True, help="聚合物种表 (用于提取基因列表)")
+    parser.add_argument("--eggnog", help="eggNOG 注释文件 (TSV)")
+    parser.add_argument("--pfam_domtbl", help="Pfam hmmscan domtbl 输出 (可选)")
+    parser.add_argument("--pfam_clan_tsv", default="/home/heaven/references/pfam/Pfam-A.clans.tsv",
+                        help="Pfam clan 映射文件")
+    parser.add_argument("--species_list", required=True, help="聚合物种表")
     parser.add_argument("--adj_matrix", required=True, help="共表达网络邻接矩阵 (.npz)")
     parser.add_argument("--out_dir", required=True, help="输出目录")
     parser.add_argument("--embedding_dim", type=int, default=32)
     parser.add_argument("--epochs", type=int, default=200)
-    parser.add_argument("--r_threshold", type=float, default=0.6,
-                        help="共表达网络构建阈值 (如果 adj 不存在则重新构建)")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -52,6 +53,8 @@ def main():
     func_feats = build_functional_features(
         eggnog_path=args.eggnog,
         gene_list=gene_list,
+        pfam_domtbl=args.pfam_domtbl,
+        pfam_clan_tsv=args.pfam_clan_tsv,
     )
     func_feats.to_csv(out_dir / "functional_features.tsv", sep="\t")
     print(f"  功能特征: {func_feats.shape[0]}基因 × {func_feats.shape[1]}维")

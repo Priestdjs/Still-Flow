@@ -15,13 +15,13 @@ HITS_FILE="${OUT_PREFIX}.emapper.hits"
 SEED_FILE="${OUT_PREFIX}.emapper.seed_orthologs"
 ANN_FILE="${OUT_PREFIX}.tsv"
 
-# Step 1: Diamond blastp (fast mode, no iterate)
-echo "[1/2] Running Diamond blastp (fast, block-size=$BLOCK_SIZE)..."
+# Step 1: Diamond blastp (very-sensitive, 对短ORF和远缘序列更灵敏)
+echo "[1/2] Running Diamond blastp (very-sensitive, block-size=$BLOCK_SIZE)..."
 diamond blastp \
   -d "${DATA_DIR}/eggnog_proteins.dmnd" \
   -q "$INPUT" \
   --threads "$THREADS" \
-  --fast \
+  --very-sensitive \
   -e 0.001 \
   -k 3 \
   --block-size "$BLOCK_SIZE" \

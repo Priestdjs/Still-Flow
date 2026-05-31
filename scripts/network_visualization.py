@@ -38,6 +38,7 @@ def main():
     parser.add_argument("--species_table", help="物种表 (用于热图)")
     parser.add_argument("--eggnog", help="eggNOG 注释文件 (用于关键基因功能标签)")
     parser.add_argument("--out_dir", required=True)
+    parser.add_argument("--functional_features", help="功能特征矩阵 (筛选有注释基因)")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
@@ -46,7 +47,6 @@ def main():
     umap_df = pd.read_csv(args.umap_coords, index_col=0, sep="\t")
     assignments = pd.read_csv(args.module_assignments, sep="\t")
     enrichment = pd.read_csv(args.enrichment, index_col=0, sep="\t") if Path(args.enrichment).exists() else pd.DataFrame()
-
     adj_path = Path(args.adj_matrix)
     if adj_path.suffix == ".npz":
         adj = np.load(adj_path)["adj"]
@@ -54,6 +54,14 @@ def main():
         adj = pd.read_csv(adj_path, index_col=0, sep="\t").values
 
     gene_names = list(umap_df.index)
+
+    # 标记有注释的基因 (用于网络图标标签)
+    annotated_set = set()
+    if args.functional_features and Path(args.functional_features).exists():
+        ff = pd.read_csv(args.functional_features, sep="\t", index_col=0)
+        annotated_set = set(ff.index[ff.values.sum(axis=1) > 0])
+        print(f"[可视化] 全部基因: {len(gene_names)}, 有注释: {len(annotated_set)} "
+              f"({len(annotated_set)/len(gene_names)*100:.0f}%)")
 
     # 尝试读取显著性表格 (module_top_terms.tsv 含p值)
     sig_path = Path(args.enrichment).parent / "module_top_terms.tsv"
@@ -79,6 +87,7 @@ def main():
         output_dir=str(fig_dir),
         sig_df=sig_df,
         eggnog_path=args.eggnog,
+        annotated_set=annotated_set,
     )
 
     print(f"\n完成: 图表保存至 {fig_dir}/")

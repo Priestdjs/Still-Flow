@@ -3,8 +3,8 @@
 
 产出:
   - embedding_umap.pdf:   嵌入空间 UMAP 图 (按模块着色)
-  - module_network.pdf:   关键基因 Circos 风格同心圆网络图
-  - enrichment_heatmap.pdf: 模块功能富集热图 (log2 fold-change + 数值标注 + 显著性)
+  - module_network.pdf:   关键基因 ggClusterNet 风格环形网络图
+  - enrichment_heatmap.pdf: 模块功能富集热图 (log2 fold-change, 0=白)
 """
 
 import numpy as np
@@ -28,10 +28,12 @@ def plot_umap_embedding(
     labels = module_assignments["module"].values
     unique_mods = sorted(set(labels))
     mod_sizes = {m: int((labels == m).sum()) for m in unique_mods}
+    n_mods = max(len(unique_mods), 1)
+    _umap_colors = ["#4E79A7", "#F28E2B", "#59A14F", "#76B7B2",
+                    "#B07AA1", "#EDC948", "#E15759", "#9C755F"]
+    colors = [_umap_colors[i % len(_umap_colors)] for i in range(n_mods)]
 
     fig, ax = plt.subplots(figsize=(12, 10))
-
-    colors = plt.cm.tab10(np.linspace(0, 1, max(len(unique_mods), 1)))
 
     for i, mod in enumerate(unique_mods):
         mask = labels == mod
@@ -44,60 +46,23 @@ def plot_umap_embedding(
             c=[colors[i]], label=f"M{mod} (n={n_pts})",
             s=size, alpha=alpha, edgecolors="none", zorder=zorder,
         )
-
-    for i, mod in enumerate(unique_mods):
-        mask = labels == mod
         cx, cy = umap_coords[mask, 0].mean(), umap_coords[mask, 1].mean()
-        ax.annotate(
-            f"M{mod}", (cx, cy),
-            fontsize=9, fontweight="bold",
-            color=colors[i], ha="center", va="center",
-            bbox=dict(boxstyle="round,pad=0.3", facecolor="white",
-                     edgecolor=colors[i], alpha=0.85),
-        )
+        ax.annotate(f"M{mod}", (cx, cy), fontsize=9, fontweight="bold",
+                   color=colors[i], ha="center", va="center",
+                   bbox=dict(boxstyle="round,pad=0.3", facecolor="white",
+                            edgecolor=colors[i], alpha=0.85))
 
     ax.legend(loc="upper right", fontsize=8, ncol=2, markerscale=2)
     ax.set_title("Functional Module Embedding (UMAP)", fontsize=14, fontweight="bold")
-    ax.set_xlabel("UMAP-1")
-    ax.set_ylabel("UMAP-2")
-
-    diag_text = (
-        f"M0 (n={mod_sizes.get(0,0)}) — largest, may contain housekeeping | "
-        f"M1 (n={mod_sizes.get(1,0)}) — second largest | "
-        f"M2-M5 — compact, functionally specialized\n"
-        f"UMAP: n_neighbors=30, min_dist=0.3, metric=cosine"
-    )
-    fig.text(0.02, 0.01, diag_text, fontsize=7, family="monospace",
-             va="bottom", ha="left", color="gray")
-
-    plt.tight_layout(rect=[0, 0.04, 1, 1])
+    ax.set_xlabel("UMAP-1"); ax.set_ylabel("UMAP-2")
+    plt.tight_layout()
 
     if output_path:
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(output_path, dpi=300, bbox_inches="tight")
         print(f"[绘图] UMAP 嵌入图 → {output_path}")
-
     plt.close()
     return fig
-
-
-def _bezier_curve(ax, x1, y1, x2, y2, lw=0.5):
-    """两点间二次贝塞尔曲线, 控制点从中点径向外推"""
-    from matplotlib.path import Path
-    import matplotlib.patches as mpatches
-
-    mx, my = (x1 + x2) / 2, (y1 + y2) / 2
-    mr = np.sqrt(mx**2 + my**2)
-    if mr > 0.01:
-        cx, cy = mx * 1.3, my * 1.3
-    else:
-        cx, cy = mx, my
-
-    verts = [(x1, y1), (cx, cy), (x2, y2)]
-    codes = [Path.MOVETO, Path.CURVE3, Path.CURVE3]
-    patch = mpatches.PathPatch(Path(verts, codes), facecolor="none",
-                               edgecolor="#404040", linewidth=lw, alpha=0.55)
-    ax.add_patch(patch)
 
 
 def plot_keystone_subnetwork(
@@ -107,16 +72,14 @@ def plot_keystone_subnetwork(
     output_path: Optional[str] = None,
     eggnog_path: Optional[str] = None,
     graphsage_emb_path: Optional[str] = None,
-    n_hub: int = 30,
-    n_bridge: int = 30,
+    n_per_module: int = 30,
+    annotated_set: set = None,
 ):
     """
-    Circos 风格同心圆网络图:
-      - 选 top 60 基因按 degree
-      - 颜色仅由模块决定, 统一节点大小
-      - 内圈高 degree, 外圈低 degree
-      - 标签外置沿圆周旋转
-      - 边用贝塞尔曲线弧
+    ggClusterNet 风格环形网络图:
+      - 每个模块选 top-30 hub (按 degree)
+      - 标签: eggNOG gene_name > COG_category > gene_id
+      - 模块环 + 节点放大
     """
     import matplotlib
     matplotlib.use("Agg")
@@ -126,120 +89,102 @@ def plot_keystone_subnetwork(
     gene_to_idx = {g: i for i, g in enumerate(gene_names)}
     assign = module_assignments.set_index("gene")
 
-    # ── COG 注释 ──
-    gene_cog = {}
+    # ── eggNOG 注释 ──
+    gene_cog = {}; gene_desc = {}; gene_pname = {}
     if eggnog_path and Path(eggnog_path).exists():
         with open(eggnog_path) as f:
-            i_q, i_c = 0, 7
+            i_q = i_cat = i_desc = i_pname = 0
             for line in f:
                 if line.startswith("##"): continue
                 if line.startswith("#query"):
                     h = line.strip().split("\t")
-                    try: i_q = h.index("#query"); i_c = h.index("COG_category")
+                    try:
+                        i_q = h.index("#query"); i_cat = h.index("COG_category")
+                        i_desc = h.index("Description"); i_pname = h.index("Preferred_name")
                     except ValueError: pass
                     continue
                 p = line.strip().split("\t")
-                if len(p) > max(i_q, i_c) and p[i_c].strip() not in ("", "-"):
-                    gene_cog[p[i_q]] = p[i_c].strip()
+                gid = p[i_q]
+                if len(p) > max(i_q, i_cat, i_desc, i_pname):
+                    if p[i_cat].strip() not in ("", "-") and gid not in gene_cog:
+                        gene_cog[gid] = p[i_cat].strip()
+                    if p[i_desc].strip() not in ("", "-") and gid not in gene_desc:
+                        gene_desc[gid] = p[i_desc].strip()
+                    if p[i_pname].strip() not in ("", "-") and gid not in gene_pname:
+                        gene_pname[gid] = p[i_pname].strip()
 
-    # ── 选 top 80 基因按 Spearman degree (保持基因多样性) ──
+    # ── 每个模块选 top-N hub (按 degree) ──
     degrees = (adj_matrix != 0).sum(axis=1)
-    top_k = 80
-    selected_idx = sorted(np.argsort(degrees)[::-1][:top_k])
-    N = len(selected_idx)
+    mod_all = {}
+    for k, gid in enumerate(gene_names):
+        m = int(assign.loc[gid, "module"]) if gid in assign.index else -1
+        mod_all.setdefault(m, []).append((k, gid, int(degrees[k])))
 
-    # ── 构建子图邻接矩阵 (优先 GraphSAGE, 失败回退 Spearman) ──
-    import os
-    gs_path = None
-    if graphsage_emb_path:
-        # 尝试多种路径解析方式
-        for candidate in [graphsage_emb_path,
-                         os.path.join(os.path.dirname(__file__), "..", "..", graphsage_emb_path),
-                         os.path.abspath(graphsage_emb_path)]:
-            if os.path.isfile(candidate):
-                gs_path = candidate
-                break
-    if gs_path is None:
-        # 最后尝试相对默认路径
-        default = os.path.join(os.getcwd(), "results", "network", "graphsage_embeddings.tsv")
-        if os.path.isfile(default):
-            gs_path = default
+    _color_palette = [
+        "#4E79A7", "#F28E2B", "#59A14F", "#76B7B2",
+        "#B07AA1", "#EDC948", "#17BECF", "#8C564B",
+    ]
+    selected = []
+    mod_colors_map = {}
+    for mi, mod_id in enumerate(sorted(mod_all.keys())):
+        genes = sorted(mod_all[mod_id], key=lambda x: -x[2])[:n_per_module]
+        selected.extend(genes)
+        mod_colors_map[mod_id] = _color_palette[mi % len(_color_palette)]
 
-    if gs_path:
-        try:
-            from sklearn.metrics.pairwise import cosine_similarity
-            emb_df = pd.read_csv(gs_path, sep="\t", index_col=0)
-            emb_all = emb_df.values.astype(np.float32)
-            idx_global = [gene_to_idx[gene_names[i]] for i in selected_idx]
-            sim = cosine_similarity(emb_all[idx_global])
-            sub_adj = np.where(np.abs(sim) >= 0.98, np.abs(sim), 0.0)
-            np.fill_diagonal(sub_adj, 0.0)
-            edge_src = "GraphSAGE |cos| > 0.98"
-            print(f"[Circos] GraphSAGE edges: {int((sub_adj != 0).sum()/2)} edges (loaded from {gs_path})")
-        except Exception as e:
-            print(f"[Circos] GraphSAGE failed: {e}, falling back to Spearman")
-            sub_adj = adj_matrix[np.ix_(selected_idx, selected_idx)]
-            edge_src = "Spearman |r| > 0.6"
-    else:
-        sub_adj = adj_matrix[np.ix_(selected_idx, selected_idx)]
-        edge_src = "Spearman |r| > 0.6"
-        print(f"[Circos] No GraphSAGE file found, using Spearman edges")
+    N = len(selected)
+    selected_idx = [s[0] for s in selected]
     selected_genes = [gene_names[i] for i in selected_idx]
 
-    # ── 模块配色 ──
-    mod_colors = {
-        1: "#1f77b4",  # Module 1 = Blue
-        2: "#2ca02c",  # Module 2 = Green
-        3: "#ff7f0e",  # Module 3 = Orange
-        4: "#d62728",  # Module 4 = Red
-        5: "#17becf",  # Module 5 = Light Cyan
-    }
     def_gray = "#aaaaaa"
 
-    # ── 构建记录 ──
+    # ── 子图邻接矩阵 ──
+    sub_adj = adj_matrix[np.ix_(selected_idx, selected_idx)].copy()
+    edge_src = f"Spearman |r| > 0.6 ({int((sub_adj != 0).sum()/2)} edges)"
+    print(f"[Net] {edge_src}")
+
+    # ── 按模块分组 ──
     records = []
-    for k in range(N):
-        gid = selected_genes[k]
-        m = int(assign.loc[gid, "module"]) if gid in assign.index else -1
-        d = int(degrees[selected_idx[k]])
-        cog = gene_cog.get(gid, "")
-        records.append({"gene": gid, "module": m, "deg": d, "cog": cog})
+    for s in selected:
+        records.append({"gene": s[1], "module": int(assign.loc[s[1], "module"]) if s[1] in assign.index else -1, "deg": s[2]})
+    mod_groups = {}
+    for rec in records:
+        mod_groups.setdefault(rec["module"], []).append(rec)
+    for g in mod_groups.values():
+        g.sort(key=lambda x: -x["deg"])
+    mod_ids_sorted = sorted(mod_groups.keys(), key=lambda m: -len(mod_groups[m]))
+    n_modules = len(mod_ids_sorted)
 
-    records.sort(key=lambda x: -x["deg"])
+    # ── 布局 (放大环) ──
+    base_ring_radius = 4.5; ring_scale = 0.65
+    module_ring_radii = {}
+    for mod_id in mod_ids_sorted:
+        n_nodes = len(mod_groups[mod_id])
+        module_ring_radii[mod_id] = base_ring_radius + ring_scale * np.sqrt(n_nodes)
 
-    # ── 3 层同心圆 ──
-    n_layers = 3
-    layer_sz = N // n_layers
-    layers = []
-    for li in range(n_layers):
-        s = li * layer_sz
-        e = s + layer_sz if li < n_layers - 1 else N
-        layer = records[s:e]
-        layer.sort(key=lambda x: x["module"])
-        layers.append(layer)
+    max_mod_ring = max(module_ring_radii.values())
+    polygon_radius = max_mod_ring * 3.5
+    mod_centers = {}
+    for i, mod_id in enumerate(mod_ids_sorted):
+        angle = 2 * np.pi * i / n_modules - np.pi / 2
+        mod_centers[mod_id] = np.array([polygon_radius * np.cos(angle), polygon_radius * np.sin(angle)])
 
-    R1, R2, R3 = 3.0, 5.0, 7.0
-    radii = [R1, R2, R3]
-
-    # ── 角度 ──
     gene_pos = {}
-    for li, layer in enumerate(layers):
-        r = radii[li]
-        for j, rec in enumerate(layer):
-            a = 2 * np.pi * j / len(layer)
-            gene_pos[rec["gene"]] = (a, r, r * np.cos(a), r * np.sin(a))
+    for mod_id in mod_ids_sorted:
+        cx, cy = mod_centers[mod_id]; ring_r = module_ring_radii[mod_id]
+        nodes = mod_groups[mod_id]
+        for j, rec in enumerate(nodes):
+            a = 2 * np.pi * j / len(nodes)
+            gene_pos[rec["gene"]] = (cx + ring_r * np.cos(a), cy + ring_r * np.sin(a))
 
     # ── 绘布 ──
-    fig, ax = plt.subplots(figsize=(18, 16))
-    ax.set_xlim(-9, 9)
-    ax.set_ylim(-9, 9)
-    ax.set_aspect("equal")
-    ax.set_facecolor("white")
+    fig, ax = plt.subplots(figsize=(24, 22))
+    ax.set_aspect("equal"); ax.set_facecolor("white")
 
-    # 同心圆参考线
-    for r in radii:
-        ax.add_patch(plt.Circle((0, 0), r, fill=False, color="#cccccc",
-                     linewidth=0.6, linestyle="--", zorder=0))
+    for mod_id in mod_ids_sorted:
+        cx, cy = mod_centers[mod_id]; ring_r = module_ring_radii[mod_id]
+        color = mod_colors_map.get(mod_id, def_gray)
+        ax.add_patch(plt.Circle((cx, cy), ring_r, fill=False, color=color,
+                     linewidth=1.5, linestyle="--", alpha=0.30, zorder=0))
 
     # ── 边 ──
     edge_pairs = []
@@ -247,64 +192,148 @@ def plot_keystone_subnetwork(
         for kj in range(ki + 1, N):
             w = sub_adj[ki, kj]
             if w != 0:
-                edge_pairs.append((selected_genes[ki], selected_genes[kj], abs(w)))
+                edge_pairs.append((selected_genes[ki], selected_genes[kj], w))
 
     if edge_pairs:
-        w_all = [e[2] for e in edge_pairs]
-        w_min, w_max = min(w_all), max(w_all)
+        w_abs = [abs(e[2]) for e in edge_pairs]
+        w_min, w_max = min(w_abs), max(w_abs)
         for g1, g2, w in edge_pairs:
-            lw = 0.3 + 1.5 * (w - w_min) / max(w_max - w_min, 1e-6)
-            _, _, x1, y1 = gene_pos[g1]
-            _, _, x2, y2 = gene_pos[g2]
-            _bezier_curve(ax, x1, y1, x2, y2, lw=lw)
+            x1, y1 = gene_pos[g1]; x2, y2 = gene_pos[g2]
+            aw = abs(w)
+            lw = 0.3 + 3.0 * (aw - w_min) / max(w_max - w_min, 1e-6)
+            alpha = 0.15 + 0.55 * (aw - w_min) / max(w_max - w_min, 1e-6)
+            color = "#D62728" if w > 0 else "#1F77B4"
+            ax.plot([x1, x2], [y1, y2], color=color, linewidth=lw, alpha=alpha, zorder=1)
 
-    # ── 节点: 放大, 颜色仅按模块, 黑色细边框 ──
-    for rec in records:
-        _, _, x, y = gene_pos[rec["gene"]]
-        color = mod_colors.get(rec["module"], def_gray)
-        ax.scatter(x, y, s=600, c=color, edgecolors="black",
-                  linewidths=0.8, zorder=5, alpha=0.95)
+    # ── 节点 (放大) ──
+    all_records = [rec for g in mod_groups.values() for rec in g]
+    deg_vals = np.array([rec["deg"] for rec in all_records])
+    if deg_vals.max() > deg_vals.min():
+        sizes = 100 + 900 * (deg_vals - deg_vals.min()) / (deg_vals.max() - deg_vals.min())
+    else:
+        sizes = np.full(len(all_records), 500)
 
-    # ── 标签: 标注在节点上 ──
-    for rec in records:
-        _, _, x, y = gene_pos[rec["gene"]]
-        short = rec["gene"].split("|")[-1]
-        parts = short.split("_", 1)
-        if len(parts) == 2:
-            short = parts[1]
-        txt = short + (f"\n[{rec['cog']}]" if rec["cog"] else "")
-        ax.annotate(txt, (x, y), fontsize=5, ha="center", va="center",
+    for i, rec in enumerate(all_records):
+        x, y = gene_pos[rec["gene"]]
+        color = mod_colors_map.get(rec["module"], def_gray)
+        ax.scatter(x, y, s=sizes[i], c=color, edgecolors="black",
+                   linewidths=0.5, zorder=5, alpha=0.95)
+
+    # ── 标签: gene_name > COG > gene_id ──
+    for rec in all_records:
+        x, y = gene_pos[rec["gene"]]; gid = rec["gene"]
+        pname = gene_pname.get(gid, "")
+        desc = gene_desc.get(gid, "")
+        cog = gene_cog.get(gid, "")
+        if pname:
+            label = pname[:20]
+        elif desc:
+            label = desc[:20]
+        elif cog:
+            label = f"COG:{cog}"
+        else:
+            short = gid.split("|")[-1]; parts = short.split("_", 1)
+            label = parts[1] if len(parts) == 2 else short[:12]
+        font_size = max(4.5, 7.5 * (rec["deg"] / max(deg_vals.max(), 1)))
+        ax.annotate(label, (x, y), fontsize=font_size, ha="center", va="center",
                    color="black", fontweight="bold", zorder=6)
+
+    # ── 模块标签 ──
+    for mod_id in mod_ids_sorted:
+        cx, cy = mod_centers[mod_id]; n_nodes = len(mod_groups[mod_id])
+        ax.annotate(f"M{mod_id}\n({n_nodes})", (cx, cy), fontsize=10, fontweight="bold",
+                   ha="center", va="center", color=mod_colors_map.get(mod_id, def_gray),
+                   bbox=dict(boxstyle="round,pad=0.3", facecolor="white",
+                            edgecolor=mod_colors_map.get(mod_id, def_gray), alpha=0.88), zorder=10)
 
     # ── 图例 ──
     from matplotlib.lines import Line2D
     legend_items = []
-    mod_counts = {m: sum(1 for r in records if r["module"] == m) for m in sorted(mod_colors)}
-    mod_counts = {m: c for m, c in mod_counts.items() if c > 0}
-    for m, cnt in mod_counts.items():
-        legend_items.append(mpatches.Patch(
-            facecolor=mod_colors[m], edgecolor="black", linewidth=0.8,
-            label=f"Module {m} ({cnt} genes)"))
-
-    ax.legend(handles=legend_items, loc="lower left", fontsize=8,
-             title="Modules", title_fontsize=9, framealpha=0.92)
+    for mod_id in mod_ids_sorted:
+        legend_items.append(mpatches.Patch(facecolor=mod_colors_map[mod_id],
+            edgecolor="black", linewidth=0.8, label=f"M{mod_id} ({len(mod_groups[mod_id])} genes)"))
+    pos_edge = (sub_adj > 0).sum() / 2; neg_edge = (sub_adj < 0).sum() / 2
+    legend_items.append(Line2D([0], [0], color="#D62728", linewidth=2, label=f"Positive (n={int(pos_edge)})"))
+    legend_items.append(Line2D([0], [0], color="#1F77B4", linewidth=2, label=f"Negative (n={int(neg_edge)})"))
+    ax.legend(handles=legend_items, loc="lower left", fontsize=7,
+             title="Modules & Edges", title_fontsize=8, framealpha=0.92)
 
     ax.set_title(
-        "Keystone Gene Co-expression Subnetwork\n"
-        f"(Concentric Layout — {N} genes, {len(edge_pairs)} edges\n"
-        f"Edges: {edge_src}, inner=high-degree hubs, outer=peripheral)",
-        fontsize=14, fontweight="bold", pad=15)
+        f"Keystone Gene Co-expression Subnetwork\n"
+        f"(ggClusterNet — {N} genes, {n_modules} modules, {len(edge_pairs)} edges)\n"
+        f"Edges: {edge_src} | red=positive, blue=negative | node size ∝ degree",
+        fontsize=14, fontweight="bold", pad=18)
     ax.axis("off")
-    plt.tight_layout()
+
+    plt.subplots_adjust(left=0.02, right=0.98, top=0.95, bottom=0.05)
+    all_coords = np.array(list(gene_pos.values()))
+    margin = 6.0
+    ax.set_xlim(all_coords[:, 0].min() - margin, all_coords[:, 0].max() + margin)
+    ax.set_ylim(all_coords[:, 1].min() - margin, all_coords[:, 1].max() + margin)
 
     if output_path:
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-        fig.savefig(output_path, dpi=300, bbox_inches="tight",
-                   facecolor="white", edgecolor="none")
-        print(f"[绘图] Circos 关键基因网络 → {output_path}")
-
+        fig.savefig(output_path, dpi=300, bbox_inches="tight", facecolor="white", edgecolor="none")
+        print(f"[绘图] 关键基因网络 (ggClusterNet 风格) → {output_path}")
     plt.close()
     return fig
+
+
+def _plot_heatmap_panel(data, title, output_path, sig_df=None):
+    """热图: log2(FC), seaborn, vmin=-vmax 对称居中"""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import seaborn as sns
+
+    if data.empty:
+        return
+
+    raw = data.values.astype(float)
+
+    # 去掉全零行/列 (max FC < 0.01 视为无信息)
+    data = data.loc[(raw > 0.01).any(axis=1), (raw > 0.01).any(axis=0)]
+    raw = data.values.astype(float)
+    if raw.size == 0:
+        return
+
+    # 颜色: 真实 log2(FC), FC=0 → -inf → 替换为 -10 (色阶 clip 到 -3, 最深蓝)
+    with np.errstate(divide="ignore"):
+        dl = np.log2(raw)
+    dl[raw <= 1e-6] = -10
+    vmax = 5
+
+    # 标注: log2FC
+    annot = pd.DataFrame("", index=data.index, columns=data.columns)
+    for i in range(len(data.index)):
+        for j in range(len(data.columns)):
+            annot.iloc[i, j] = f"{dl[i, j]:.2f}"
+    if sig_df is not None and not sig_df.empty:
+        for _, row in sig_df.iterrows():
+            if row.get("p_adj", 1.0) < 0.05:
+                m, f = row.get("module"), row.get("feature")
+                if m in annot.index and f in annot.columns:
+                    p = row["p_adj"]
+                    star = "***" if p < 0.001 else "**" if p < 0.01 else "*"
+                    annot.loc[m, f] += f"\n{star}"
+
+    fig, ax = plt.subplots(figsize=(max(10, len(data.columns)*0.55), max(5, len(data)*0.85)))
+    sns.heatmap(pd.DataFrame(dl, index=data.index, columns=data.columns),
+                cmap="RdBu_r", center=0, vmin=-3, vmax=vmax,
+                annot=annot.values, fmt="", ax=ax,
+                linewidths=0.3, linecolor="#eeeeee",
+                cbar_kws={"label": "log2(Fold Change)", "shrink": 0.7},
+                xticklabels=True, yticklabels=True, annot_kws={"fontsize": 6})
+    ax.set_xticklabels(list(data.columns), rotation=90, fontsize=8, ha="center")
+    ax.set_yticklabels(list(data.index), rotation=0, fontsize=10)
+    ax.set_title(title, fontsize=12, fontweight="bold")
+    ax.set_xlabel(""); ax.set_ylabel("")
+    plt.tight_layout(rect=[0, 0.25, 1, 1])
+    if output_path:
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(output_path, dpi=300, bbox_inches="tight")
+        print(f"[绘图] {title} → {output_path}")
+    plt.close()
 
 
 def plot_enrichment_heatmap(
@@ -313,79 +342,103 @@ def plot_enrichment_heatmap(
     max_features: int = 30,
     sig_df: Optional[pd.DataFrame] = None,
 ):
-    """模块功能富集热图: log2 fold-change 色阶 + 数值标注 + 显著性星号"""
+    """模块功能富集热图: COG→KO→GO 和 PFAM 分开"""
+    if enrichment_df.empty:
+        return
+
+    cols_all = list(enrichment_df.columns)
+
+    # Panel 1: COG → KO → GO (严格按此顺序)
+    def _sort_key(c):
+        prefix = c.split("_", 1)[0] if "_" in c else c
+        order = {"COG": 0, "KO": 1, "GO": 2}
+        return (order.get(prefix, 99), c)
+
+    panel1_cols = sorted(
+        [c for c in cols_all if not c.startswith("PFAM_")], key=_sort_key
+    )
+    if panel1_cols:
+        out1 = output_path.replace(".pdf", "_cog_kogo.pdf") if output_path else None
+        _plot_heatmap_panel(enrichment_df[panel1_cols],
+                            "Enrichment: COG + KO + GO", out1, sig_df)
+
+    # Panel 2: Pfam
+    panel2_cols = sorted([c for c in cols_all if c.startswith("PFAM_")])
+    if panel2_cols:
+        out2 = output_path.replace(".pdf", "_pfam.pdf") if output_path else None
+        _plot_heatmap_panel(enrichment_df[panel2_cols],
+                            "Enrichment: Pfam Clans", out2, sig_df)
+
+
+def plot_dotplot(
+    enrichment_df: pd.DataFrame,
+    sig_df: pd.DataFrame,
+    output_path: Optional[str] = None,
+    n_features: int = 10,
+):
+    """气泡图: x=功能特征, y=模块, 颜色=log2FC, 大小=-log10(p_adj)"""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
-    import seaborn as sns
 
-    if enrichment_df.empty:
-        fig, ax = plt.subplots(figsize=(8, 4))
-        ax.text(0.5, 0.5, "No enrichment data", ha="center", va="center",
-                transform=ax.transAxes, fontsize=12)
-        ax.set_title("Module Functional Enrichment (N/A)")
-        if output_path:
-            Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-            fig.savefig(output_path, dpi=150, bbox_inches="tight")
-        plt.close()
-        return fig
+    if enrichment_df.empty or sig_df.empty:
+        return
 
-    top_feats = enrichment_df.std().nlargest(max_features).index
-    data = enrichment_df[top_feats].copy()
+    # 每模块取 top-N 按 |log2FC|
+    sig = sig_df.copy()
+    sig["abs_l2fc"] = np.abs(np.log2(sig["fold_change"].clip(0.01)))
+    sig = sig.sort_values(["module", "abs_l2fc"], ascending=[True, False])
+    sig = sig.groupby("module").head(n_features)
 
-    data_log2 = data.copy()
-    for col in data_log2.columns:
-        data_log2[col] = np.log2(data_log2[col].clip(lower=0.001))
-    vmin, vmax = -4, 8
-    data_log2 = data_log2.clip(lower=vmin, upper=vmax)
+    # 构建面板数据
+    rows = []
+    for _, r in sig.iterrows():
+        mod = r["module"]
+        feat = r["feature"]
+        if feat in enrichment_df.columns and mod in enrichment_df.index:
+            fc = enrichment_df.loc[mod, feat]
+            with np.errstate(divide="ignore"):
+                l2 = np.log2(fc) if fc > 1e-6 else -10
+            rows.append({
+                "module": f"M{mod}",
+                "feature": feat,
+                "log2FC": l2,
+                "p_adj": r["p_adj"],
+                "nlp": -np.log10(max(r["p_adj"], 1e-10)),
+            })
 
-    annot = pd.DataFrame("", index=data.index, columns=data.columns)
-    for mod in data.index:
-        for feat in data.columns:
-            val = data.loc[mod, feat]
-            annot.loc[mod, feat] = f"{val:.1f}"
+    if not rows:
+        return
 
-    if sig_df is not None and not sig_df.empty:
-        sig_features = set(sig_df[sig_df["p_adj"] < 0.05]["feature"])
-        for mod in data.index:
-            for feat in data.columns:
-                if feat in sig_features:
-                    match = sig_df[(sig_df["module"] == mod) & (sig_df["feature"] == feat)]
-                    if not match.empty:
-                        p = match["p_adj"].values[0]
-                        star = "***" if p < 0.001 else "**" if p < 0.01 else "*"
-                        annot.loc[mod, feat] = annot.loc[mod, feat] + f"\n{star}"
+    df = pd.DataFrame(rows)
+    df["module"] = pd.Categorical(df["module"], sorted(df["module"].unique(), key=lambda x: int(x[1:])))
+    feat_order = df.groupby("feature")["log2FC"].apply(lambda x: x.abs().max()).sort_values(ascending=False).index
+    df["feature"] = pd.Categorical(df["feature"], feat_order)
 
-    fig, ax = plt.subplots(figsize=(16, max(4.5, len(data) * 0.55)))
-    sns.heatmap(data_log2, cmap="RdBu_r", center=0, vmin=vmin, vmax=vmax,
-                annot=annot, fmt="", ax=ax, linewidths=0.5, linecolor="whitesmoke",
-                cbar_kws={"label": "log2 Fold Change", "shrink": 0.8},
-                xticklabels=True, yticklabels=True)
-    ax.set_title(
-        "Module Functional Enrichment Heatmap\n"
-        "(log2 fold-change in cells, stars = FDR: *<0.05 **<0.01 ***<0.001)",
-        fontsize=13, fontweight="bold")
-    ax.set_xlabel("Functional Feature", fontsize=10)
-    ax.set_ylabel("Module", fontsize=10)
+    # 色阶
+    v = max(df["log2FC"].abs().max(), 3)
+    norm = plt.Normalize(-v, v)
 
-    small_mods = [m for m in data.index if m not in (0, 1)]
-    if small_mods:
-        mod_names = ", ".join(f"M{m}" for m in small_mods)
-        ax.annotate(
-            f"Caution: {mod_names} have small sample sizes\n"
-            "(enrichment fold-changes may be amplified)",
-            xy=(1.01, 0.02), xycoords="axes fraction",
-            fontsize=8, color="darkred", fontstyle="italic", va="bottom")
+    fig_w = max(10, len(feat_order) * 0.4)
+    fig_h = max(5, df["module"].nunique() * 0.5)
+    fig, ax = plt.subplots(figsize=(fig_w, fig_h))
 
+    sc = ax.scatter(df["feature"], df["module"],
+                    s=df["nlp"] * 15, c=df["log2FC"],
+                    cmap="RdBu_r", norm=norm, edgecolors="grey", linewidths=0.3)
+
+    cbar = plt.colorbar(sc, ax=ax, shrink=0.8, label="log2(Fold Change)")
+    ax.set_xlabel(""); ax.set_ylabel("")
+    ax.set_title("Module Functional Enrichment (Dot Plot)", fontsize=13, fontweight="bold")
+    plt.xticks(rotation=45, ha="right", fontsize=8)
+    plt.yticks(fontsize=10)
     plt.tight_layout()
 
     if output_path:
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
         fig.savefig(output_path, dpi=300, bbox_inches="tight")
-        print(f"[绘图] 富集热图 → {output_path}")
-
+        print(f"[绘图] 气泡图 → {output_path}")
     plt.close()
-    return fig
 
 
 def generate_all_figures(
@@ -397,17 +450,17 @@ def generate_all_figures(
     output_dir: str,
     sig_df: Optional[pd.DataFrame] = None,
     eggnog_path: Optional[str] = None,
+    annotated_set: set = None,
 ):
     """生成全部图表"""
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
 
-    plot_umap_embedding(umap_coords, module_assignments,
-                        output_path=str(out / "embedding_umap.pdf"))
+    plot_umap_embedding(umap_coords, module_assignments, output_path=str(out / "embedding_umap.pdf"))
     plot_keystone_subnetwork(module_assignments, adj_matrix, gene_names,
                              output_path=str(out / "keystone_circos_gsage.pdf"),
-                             eggnog_path=eggnog_path,
-                             graphsage_emb_path=str(out / "graphsage_embeddings.tsv"))
-    plot_enrichment_heatmap(enrichment_df,
-                            output_path=str(out / "enrichment_heatmap.pdf"),
+                             eggnog_path=eggnog_path, annotated_set=annotated_set)
+    plot_enrichment_heatmap(enrichment_df, output_path=str(out / "enrichment_heatmap.pdf"),
                             sig_df=sig_df)
+    if sig_df is not None and not sig_df.empty:
+        plot_dotplot(enrichment_df, sig_df, output_path=str(out / "enrichment_dotplot.pdf"))
