@@ -103,7 +103,8 @@ def build_coexpression_network(timepoint_agg, timepoint_norm, metadata,
 # 工具函数
 # ══════════════════════════════════════════════════════════════
 
-def _extract_fasta(fasta_path: str, gene_ids: list, output_path: str):
+def _extract_fasta(fasta_path: str, gene_ids: list, output_path: str,
+                   label: str = ""):
     """从 FASTA 文件中提取指定基因的序列"""
     target = set(gene_ids)
     written = 0
@@ -117,7 +118,11 @@ def _extract_fasta(fasta_path: str, gene_ids: list, output_path: str):
                     written += 1
             if keep:
                 fout.write(line)
-    print(f"  [FASTA] 提取 {written}/{len(target)} 条序列 → {output_path}")
+    pct = written / max(len(target), 1) * 100
+    tag = f"[{label}] " if label else ""
+    print(f"  [FASTA] {tag}提取 {written}/{len(target)} ({pct:.0f}%) 条序列 → {output_path}")
+    if pct < 50:
+        print(f"  ⚠ 警告: {label}匹配率仅 {pct:.0f}%，请检查基因 ID 格式是否一致")
 
 
 def _run_eggnog(mode: str, faa_path: str, out_prefix: str,
@@ -145,6 +150,24 @@ def _run_pfam(faa_path: str, out_prefix: str, pfam_db: str,
     print(f"  [Pfam] 运行: {' '.join(cmd)}")
     subprocess.run(cmd, check=True)
     return domtbl_path
+
+
+def _check_faa(faa_path, label=""):
+    """检查提取的 FASTA 文件有效性"""
+    p = Path(faa_path)
+    if not p.exists() or p.stat().st_size == 0:
+        print(f"  ❌ [{label}] FASTA 文件为空或不存在: {faa_path}")
+        return False
+    n_seq = 0
+    with open(faa_path) as f:
+        for line in f:
+            if line.startswith(">"):
+                n_seq += 1
+    size_kb = p.stat().st_size / 1024
+    print(f"  [{label}] FASTA: {n_seq} 条序列, {size_kb:.0f} KB")
+    if n_seq == 0:
+        print(f"  ❌ [{label}] 无有效序列, 注释将跳过")
+    return n_seq > 0
 
 
 class NetPipeline:
@@ -262,9 +285,15 @@ class NetPipeline:
 
         # ── Step 1: 加载数据 ──
         print("\n[1/8] 加载数据")
-        raw, meta = load_data(tpm_path, metadata_path)
-        # TPM 是 sample×gene, two_track_filter 期望 gene×sample
-        tpm_gene_x_sample = raw.T  # gene × sample
+        meta = pd.read_csv(metadata_path)
+        # TPM 矩阵自动检测方向 (gene×sample 或 sample×gene)
+        tpm_raw = pd.read_csv(tpm_path, sep="\t", index_col=0)
+        if len(set(tpm_raw.index) & set(meta["SampleID"])) > 0:
+            tpm_gene_x_sample = tpm_raw.T  # sample×gene → gene×sample
+        else:
+            tpm_gene_x_sample = tpm_raw   # 已是 gene×sample
+        print(f"[加载] TPM: {tpm_gene_x_sample.shape[0]}基因 × {tpm_gene_x_sample.shape[1]}样本")
+        print(f"[加载] 元数据: {len(meta)}条, 字段={list(meta.columns)}")
 
         # ── Step 2: 双轨过滤 ──
         print("\n[2/8] 双轨基因过滤")
@@ -272,13 +301,17 @@ class NetPipeline:
             raise ValueError("run_dual 需要 --pangenome_aa 参数 (蛋白编码基因列表)")
         tracks = two_track_filter(tpm_gene_x_sample, pangenome_aa, top_n=top_n)
 
+        # ── Step 2.5: 输入校验 ──
+        print("\n[校验] 注释输入检查")
+        self._validate_inputs(tpm_gene_x_sample, pangenome_aa, pangenome_faa,
+                              pfam_db, pfam_clan_tsv, tracks)
+
         # ── Step 3: FASTA 提取 + 注释 ──
         print("\n[3/8] 基因注释 (eggNOG + Pfam)")
         annot_dir = out_dir / "annotations"
         annot_dir.mkdir(parents=True, exist_ok=True)
 
         if self.config.get("simulate", False):
-            # 模拟模式: 生成 mock 注释
             egg_hvg, egg_chvg, egg_cds = self._make_mock_annotations(tracks)
             pfam_hvg = pfam_chvg = pfam_cds = None
         elif skip_annotation:
@@ -289,37 +322,46 @@ class NetPipeline:
             pfam_chvg = pfam_cds_hvg_domtbl
             pfam_cds = pfam_cds_all_domtbl
         else:
-            # 从 pangenome_faa 提取序列
             if pangenome_faa is None:
                 raise ValueError("需要 --pangenome_faa 进行序列提取和注释")
             scripts_dir = Path(__file__).resolve().parent.parent
 
-            # Track A: all_hvg → HMM + Pfam
+            # 所有注释只对过滤后的子集运行, 不从原始文件全量跑
+            # Track A: all_hvg (2500) → 从 pangenome.aa 提取 → eggNOG HMM + Pfam
             print("\n  --- Track A: all_hvg (HMM + Pfam) ---")
+            print(f"  输入基因: {len(tracks['all_hvg'])} 个")
             faa_hvg = annot_dir / "all_hvg.faa"
-            _extract_fasta(pangenome_faa, tracks["all_hvg"], faa_hvg)
-            egg_hvg = str(annot_dir / "all_hvg_eggnog_hmm")
-            _run_eggnog("hmm", str(faa_hvg), egg_hvg, eggnog_data_dir, threads, scripts_dir)
-            pfam_hvg = str(annot_dir / "all_hvg.pfam.domtbl")
-            _run_pfam(str(faa_hvg), str(annot_dir / "all_hvg"), pfam_db, threads, scripts_dir)
+            _extract_fasta(pangenome_faa, tracks["all_hvg"], faa_hvg, label="all_hvg")
+            ok_hvg = _check_faa(faa_hvg, "all_hvg")
+            egg_hvg = str(annot_dir / "all_hvg_eggnog_hmm") if ok_hvg else None
+            pfam_hvg = str(annot_dir / "all_hvg.pfam.domtbl") if ok_hvg else None
+            if ok_hvg:
+                _run_eggnog("hmm", str(faa_hvg), egg_hvg, eggnog_data_dir, threads, scripts_dir)
+                _run_pfam(str(faa_hvg), str(annot_dir / "all_hvg"), pfam_db, threads, scripts_dir)
 
-            # Track B: coding_hvg → HMM + Pfam
+            # Track B: coding_hvg (2500) → 从 pangenome.aa 提取 → eggNOG HMM + Pfam
             print("\n  --- Track B: coding_hvg (HMM + Pfam) ---")
+            print(f"  输入基因: {len(tracks['coding_hvg'])} 个")
             faa_chvg = annot_dir / "coding_hvg.faa"
-            _extract_fasta(pangenome_faa, tracks["coding_hvg"], faa_chvg)
-            egg_chvg = str(annot_dir / "coding_hvg_eggnog_hmm")
-            _run_eggnog("hmm", str(faa_chvg), egg_chvg, eggnog_data_dir, threads, scripts_dir)
-            pfam_chvg = str(annot_dir / "coding_hvg.pfam.domtbl")
-            _run_pfam(str(faa_chvg), str(annot_dir / "coding_hvg"), pfam_db, threads, scripts_dir)
+            _extract_fasta(pangenome_faa, tracks["coding_hvg"], faa_chvg, label="coding_hvg")
+            ok_chvg = _check_faa(faa_chvg, "coding_hvg")
+            egg_chvg = str(annot_dir / "coding_hvg_eggnog_hmm") if ok_chvg else None
+            pfam_chvg = str(annot_dir / "coding_hvg.pfam.domtbl") if ok_chvg else None
+            if ok_chvg:
+                _run_eggnog("hmm", str(faa_chvg), egg_chvg, eggnog_data_dir, threads, scripts_dir)
+                _run_pfam(str(faa_chvg), str(annot_dir / "coding_hvg"), pfam_db, threads, scripts_dir)
 
-            # Track B: all_coding → Diamond + Pfam
+            # Track B: all_coding (60318) → 从 pangenome.aa 提取 → eggNOG Diamond + Pfam
             print("\n  --- Track B: all_coding (Diamond + Pfam) ---")
+            print(f"  输入基因: {len(tracks['all_coding'])} 个")
             faa_cds = annot_dir / "all_coding.faa"
-            _extract_fasta(pangenome_faa, tracks["all_coding"], faa_cds)
-            egg_cds = str(annot_dir / "all_coding_eggnog_diamond")
-            _run_eggnog("diamond", str(faa_cds), egg_cds, eggnog_data_dir, threads, scripts_dir)
-            pfam_cds = str(annot_dir / "all_coding.pfam.domtbl")
-            _run_pfam(str(faa_cds), str(annot_dir / "all_coding"), pfam_db, threads, scripts_dir)
+            _extract_fasta(pangenome_faa, tracks["all_coding"], faa_cds, label="all_coding")
+            ok_cds = _check_faa(faa_cds, "all_coding")
+            egg_cds = str(annot_dir / "all_coding_eggnog_diamond") if ok_cds else None
+            pfam_cds = str(annot_dir / "all_coding.pfam.domtbl") if ok_cds else None
+            if ok_cds:
+                _run_eggnog("diamond", str(faa_cds), egg_cds, eggnog_data_dir, threads, scripts_dir)
+                _run_pfam(str(faa_cds), str(annot_dir / "all_coding"), pfam_db, threads, scripts_dir)
 
         # ── Step 4: 构建功能特征 ──
         print("\n[4/8] 构建功能特征向量")
@@ -454,6 +496,46 @@ class NetPipeline:
               f"{len(tracks['coding_hvg'])}+{len(tracks['all_coding'])} 基因")
 
         return egg_hvg, egg_chvg, egg_cds
+
+    def _validate_inputs(self, tpm, pangenome_aa, pangenome_faa,
+                          pfam_db, pfam_clan_tsv, tracks):
+        """校验所有输入文件, 报告匹配情况"""
+        # 1. TPM vs pangenome.aa 重叠
+        tpm_genes = set(tpm.index)
+        cds = load_cds_genes(pangenome_aa)
+        overlap = tpm_genes & cds
+        print(f"  TPM基因: {len(tpm_genes)}, CDS基因: {len(cds)}, 交集: {len(overlap)}")
+
+        # 2. FASTA 序列源
+        if pangenome_faa:
+            faa_genes = set()
+            with open(pangenome_faa) as f:
+                for line in f:
+                    if line.startswith(">"):
+                        faa_genes.add(line[1:].split()[0])
+            print(f"  FASTA序列: {len(faa_genes)} 条")
+            if len(faa_genes) > 100000:
+                print(f"  ⚠ FASTA 序列数较大 ({len(faa_genes)}), 确认已去冗余 (应为 pangenome.aa)")
+            # 检查与三个子集的预期匹配率
+            for label, genes in [("all_hvg", tracks["all_hvg"]),
+                                 ("coding_hvg", tracks["coding_hvg"]),
+                                 ("all_coding", tracks["all_coding"])]:
+                match = len(set(genes) & faa_genes)
+                pct = match / max(len(genes), 1) * 100
+                print(f"  {label}: {match}/{len(genes)} ({pct:.0f}%) 可在FASTA中找到")
+
+        # 3. Pfam 数据库
+        if pfam_db:
+            pfam_exists = Path(pfam_db).exists()
+            print(f"  Pfam DB: {'存在' if pfam_exists else '❌ 不存在'} ({pfam_db})")
+        if pfam_clan_tsv:
+            clan_exists = Path(pfam_clan_tsv).exists()
+            print(f"  Pfam Clan TSV: {'存在' if clan_exists else '❌ 不存在'} ({pfam_clan_tsv})")
+
+        # 4. 各子集大小检查
+        print(f"  子集: all_hvg={len(tracks['all_hvg'])}  "
+              f"coding_hvg={len(tracks['coding_hvg'])}  "
+              f"all_coding={len(tracks['all_coding'])}")
 
     def _print_summary_dual(self, net, mod, embeddings, tracks):
         print("\n" + "=" * 60)

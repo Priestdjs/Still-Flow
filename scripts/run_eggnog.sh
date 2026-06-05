@@ -60,12 +60,20 @@ case "$MODE" in
     echo "  eggNOG HMM mode (HMMER)"
     echo "========================================="
 
-    echo "[1/1] Running eggNOG-mapper with HMMER..."
+    # HMMER 需要 -d 指定 HMM 数据库 (.h3* 索引文件必须存在)
+    HMM_DB="${DATA_DIR}/hmmer/Bacteria/Bacteria.hmm"
+    if [ ! -f "${HMM_DB}.h3f" ]; then
+      # 尝试父目录
+      HMM_DB="${DATA_DIR}/hmmer"
+    fi
+
+    echo "[1/1] Running eggNOG-mapper with HMMER (db=$HMM_DB)..."
     emapper.py \
       -i "$INPUT" \
       -o "$OUT_PREFIX" \
       --data_dir "$DATA_DIR" \
       -m hmmer \
+      -d "$HMM_DB" \
       --cpu "$THREADS" \
       --no_file_comments \
       --override
