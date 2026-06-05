@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """
-Net模块 Rule 2 - 滑动窗口相关网络构建
+Net模块 Rule 2 - 共表达网络构建 (软加权模式)
 
-从过滤后的物种表构建一系列时间窗口网络。
-每个窗口取连续 N 个时间点的样本，计算 Spearman 相关，
-FDR 校正后保留 |r| > threshold 的边。
+从过滤后的物种表构建 Spearman 相关网络。
+软加权: adj = |r|^β, β 自动选择 (scale-free topology fit)。
 
 用法:
   python scripts/build_network.py \
@@ -12,8 +11,7 @@ FDR 校正后保留 |r| > threshold 的边。
       --species_norm results/network/species_table_norm.tsv \
       --metadata data/metadata.csv \
       --tpm_raw results/genecatalog/gene_tpm_matrix_filtered.tsv \
-      --out_dir results/network \
-      --window_size 3 --r_threshold 0.6
+      --out_dir results/network
 """
 
 import sys
@@ -29,57 +27,45 @@ from temporal.network import build_sliding_window_networks, build_global_network
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Net模块: 滑动窗口网络构建")
+    parser = argparse.ArgumentParser(description="Net模块: 共表达网络构建 (软加权)")
     parser.add_argument("--species_table", required=True, help="过滤后的聚合物种表")
     parser.add_argument("--species_norm", required=True, help="标准化后的物种表")
     parser.add_argument("--metadata", required=True, help="样本元数据CSV")
     parser.add_argument("--tpm_raw", required=True, help="原始TPM矩阵(含所有样本)")
     parser.add_argument("--out_dir", required=True, help="输出目录")
     parser.add_argument("--window_size", type=int, default=3)
-    parser.add_argument("--r_threshold", type=float, default=0.6)
-    parser.add_argument("--p_threshold", type=float, default=0.05)
     args = parser.parse_args()
 
-    # 加载数据 (上游func模块产出TSV格式)
     timepoint_agg = pd.read_csv(args.species_table, index_col=0, sep="\t")
     species_norm = pd.read_csv(args.species_norm, index_col=0, sep="\t")
-    tpm_raw = pd.read_csv(args.tpm_raw, index_col=0, sep="\t")  # gene×sample
+    tpm_raw = pd.read_csv(args.tpm_raw, index_col=0, sep="\t")
     metadata = pd.read_csv(args.metadata)
 
-    # 转置: gene×sample → sample×gene (与prepare_network_input保持一致)
     tpm_raw = tpm_raw.T
     tpm_raw.index.name = "SampleID"
 
-    # 对齐: 只取在物种过滤后保留的基因(列)
     shared_species = [s for s in timepoint_agg.columns if s in tpm_raw.columns]
     tpm_filtered = tpm_raw[shared_species]
 
-    # 对样本级数据做同样的标准化
     from temporal.preprocessing import robust_zscore
     tpm_norm = robust_zscore(tpm_filtered)
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # 构建网络
+    # 构建网络 (软加权)
     if timepoint_agg.shape[0] < 6:
         print("[策略] 时间点<6, 使用全局网络")
-        networks = [build_global_network(
-            tpm_norm,
-            r_threshold=args.r_threshold,
-            p_threshold=args.p_threshold,
-        )]
+        networks = [build_global_network(tpm_norm)]
     else:
         networks = build_sliding_window_networks(
             timepoint_agg=timepoint_agg,
             normalized_table=tpm_norm,
             metadata=metadata,
             window_size=args.window_size,
-            r_threshold=args.r_threshold,
-            p_threshold=args.p_threshold,
         )
 
-    # 保存网络 (pickle格式, 保留完整矩阵)
+    # 保存网络 (pickle格式)
     with open(out_dir / "networks.pkl", "wb") as f:
         pickle.dump(networks, f)
 
@@ -91,22 +77,39 @@ def main():
             "window_tps": ",".join(net["window_tps"]),
             "n_samples": net["n_samples"],
             "n_nodes": net["adj_matrix"].shape[0],
-            "n_edges": net["n_edges"],
+            "beta": net.get("beta", 6),
+            "scale_free_r2": net.get("scale_free_r2", 0),
             "n_pos_edges": net["n_pos_edges"],
             "n_neg_edges": net["n_neg_edges"],
         })
     stats_df = pd.DataFrame(stats_rows)
     stats_df.to_csv(out_dir / "network_stats.tsv", sep="\t", index=False)
 
-    # 保存最新窗口的邻接矩阵 (.npz格式, 供下游规则使用)
+    # 保存最新窗口的邻接矩阵
     last_net = networks[-1]
-    adj = last_net["adj_matrix"]
     species_list = last_net["species_list"]
-    np.savez(out_dir / "coexpression_adjacency.npz", adj=adj)
 
-    # 保存最新窗口的邻接矩阵 (GML格式, 用于可视化)
+    # 主邻接矩阵 (带符号的软加权)
+    np.savez(out_dir / "coexpression_adjacency.npz",
+             adj=last_net["adj_matrix"],
+             beta=last_net.get("beta", 6))
+
+    # 正相关图邻接矩阵
+    np.savez(out_dir / "coexpression_adjacency_pos.npz",
+             adj=last_net["adj_pos"],
+             beta=last_net.get("beta", 6))
+
+    # 负相关图邻接矩阵
+    np.savez(out_dir / "coexpression_adjacency_neg.npz",
+             adj=last_net["adj_neg"],
+             beta=last_net.get("beta", 6))
+
+    # 保存相关矩阵 (用于可视化)
+    np.savez(out_dir / "correlation_matrix.npz", corr=last_net["corr_matrix"])
+
+    # GML 图 (用于可视化, 取带符号且有连接的边)
     import networkx as nx
-
+    adj = last_net["adj_matrix"]
     G = nx.Graph()
     for i, name_i in enumerate(species_list):
         G.add_node(name_i)
@@ -118,10 +121,24 @@ def main():
                           sign="pos" if w > 0 else "neg")
     nx.write_gml(G, str(out_dir / "correlation_network.gml"))
 
-    print(f"完成: {len(networks)} 张网络, 已保存至 {out_dir}/")
-    print(f"  networks.pkl - 完整网络对象")
-    print(f"  network_stats.tsv - 每张网络的摘要统计")
-    print(f"  correlation_network.gml - 最后窗口的GML图")
+    # 网络构建报告
+    print(f"\n{'='*60}")
+    print(f"  网络构建完成: {len(networks)} 张网络")
+    print(f"  β = {last_net.get('beta', 6)}")
+    print(f"  scale-free R² = {last_net.get('scale_free_r2', 0):.4f}")
+    print(f"  节点 = {len(species_list)}")
+    print(f"  正边 = {last_net['n_pos_edges']:,}")
+    print(f"  负边 = {last_net['n_neg_edges']:,}")
+    print(f"{'='*60}")
+
+    print(f"  产出:")
+    print(f"    {out_dir}/networks.pkl")
+    print(f"    {out_dir}/coexpression_adjacency.npz")
+    print(f"    {out_dir}/coexpression_adjacency_pos.npz")
+    print(f"    {out_dir}/coexpression_adjacency_neg.npz")
+    print(f"    {out_dir}/correlation_matrix.npz")
+    print(f"    {out_dir}/correlation_network.gml")
+    print(f"    {out_dir}/network_stats.tsv")
 
 
 if __name__ == "__main__":

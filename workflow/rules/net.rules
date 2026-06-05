@@ -1,28 +1,31 @@
 # ============================================================
-# Net模块 — 功能共表达网络的群落组织原理解析（策略一）
+# Net模块 — 功能共表达网络的群落组织原理解析（策略一, 软加权版）
 # ============================================================
 # 流程:
-#   1. build_coexpression:     共表达网络 (Spearman 相关 + FDR)
+#   1. build_coexpression:     共表达网络 (Spearman 相关 + 软加权)
 #   2. build_functional_graph: 功能特征向量 + GraphSAGE 嵌入
-#   3. discover_modules:       嵌入聚类 → 功能模块
-#   4. analyze_modules:        模块富集 + 桥梁/枢纽基因
-#   5. visualize_modules:      嵌入空间图 + 模块网络图 + 富集热图
+#   3. discover_modules:       嵌入聚类 → 功能模块 + 富集
+#   4. analyze_modules:        模块拓扑分析
+#   5. visualize_modules:      嵌入空间图 + 环形网络图 + 富集热图
 #
+# 软加权: adj = |r|^β, β 自动选择 (scale-free topology fit)
+# 边过滤: 正负分开, 各取 top 5% |r|, |r| ≥ 0.4
 # 依赖: func 模块 (species_table + species_annotations)
 # ============================================================
 
 
 # ── Rule 1: 共表达网络 ────────────────────────────────────
 rule build_coexpression_network:
-    """Spearman 相关共表达网络 (FDR 校正, |r| > 阈值)"""
+    """Spearman 相关 → 软加权 (|r|^β, β 自动选择)"""
     input:
         species_norm  = f"{RESULTS_DIR}/network/species_table_norm.tsv",
     output:
         adj_matrix    = f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
+        adj_pos       = f"{RESULTS_DIR}/network/coexpression_adjacency_pos.npz",
+        adj_neg       = f"{RESULTS_DIR}/network/coexpression_adjacency_neg.npz",
+        corr_matrix   = f"{RESULTS_DIR}/network/correlation_matrix.npz",
         network_gml   = f"{RESULTS_DIR}/network/correlation_network.gml",
         network_stats = f"{RESULTS_DIR}/network/network_stats.tsv",
-    params:
-        r_threshold = lambda w: config.get("network_analysis", {}).get("network", {}).get("correlation_threshold", 0.6),
     conda:
         "../envs/net.yaml"
     log:  f"{LOGS_DIR}/network/coexpression.log"
@@ -33,13 +36,13 @@ rule build_coexpression_network:
         "--metadata {RESULTS_DIR}/../data/metadata.csv "
         "--tpm_raw {RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv "
         "--out_dir {RESULTS_DIR}/network "
-        "--window_size 999 --r_threshold {params.r_threshold} "
+        "--window_size 999 "
         "2> {log}"
 
 
-# ── Rule 2: 功能图嵌入 ────────────────────────────────────
+# ── Rule 2: 功能特征 + GraphSAGE ──────────────────────────
 rule build_functional_graph:
-    """功能特征向量 + GraphSAGE 嵌入学习 (COG + GO + KO 从 eggNOG 提取)"""
+    """功能特征向量 (COG + GO + KO + Pfam) + GraphSAGE 嵌入学习"""
     input:
         species_table = f"{RESULTS_DIR}/network/species_table_filtered.tsv",
         adj_matrix    = f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
@@ -125,16 +128,22 @@ rule analyze_module_topology:
 
 # ── Rule 5: 可视化 ────────────────────────────────────────
 rule visualize_modules:
-    """嵌入空间 UMAP 图 + 关键基因子网络图 + 富集热图"""
+    """UMAP 散点图 + 环形网络图 (正负边分开过滤) + 富集热图"""
     input:
         umap_coords        = f"{RESULTS_DIR}/network/functional_modules/umap_coords.tsv",
         module_assignments = f"{RESULTS_DIR}/network/functional_modules/module_assignments.tsv",
         module_enrichment  = f"{RESULTS_DIR}/network/functional_modules/module_enrichment.tsv",
         adj_matrix         = f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
+        corr_matrix        = f"{RESULTS_DIR}/network/correlation_matrix.npz",
     output:
         embedding_umap     = f"{RESULTS_DIR}/network/figures/embedding_umap.pdf",
         module_network     = f"{RESULTS_DIR}/network/figures/keystone_circos_gsage.pdf",
         enrichment_heatmap = f"{RESULTS_DIR}/network/figures/enrichment_heatmap.pdf",
+    params:
+        edge_keep_pct     = lambda w: config.get("network_analysis", {}).get("visualization", {}).get("edge_keep_pct", 5.0),
+        edge_keep_pct_neg = lambda w: config.get("network_analysis", {}).get("visualization", {}).get("edge_keep_pct_neg", 5.0),
+        edge_min_r        = lambda w: config.get("network_analysis", {}).get("visualization", {}).get("edge_min_r", 0.4),
+        edge_min_r_neg    = lambda w: config.get("network_analysis", {}).get("visualization", {}).get("edge_min_r_neg", 0.4),
     conda:
         "../envs/net.yaml"
     log:  f"{LOGS_DIR}/network/visualize.log"
@@ -144,7 +153,12 @@ rule visualize_modules:
         "--module_assignments {input.module_assignments} "
         "--enrichment {input.module_enrichment} "
         "--adj_matrix {input.adj_matrix} "
+        "--corr_matrix {input.corr_matrix} "
         "--eggnog {RESULTS_DIR}/annotation/eggnog/species_annotations.tsv "
         "--functional_features {RESULTS_DIR}/network/functional_features.tsv "
         "--out_dir {RESULTS_DIR}/network "
+        "--edge_keep_pct {params.edge_keep_pct} "
+        "--edge_keep_pct_neg {params.edge_keep_pct_neg} "
+        "--edge_min_r {params.edge_min_r} "
+        "--edge_min_r_neg {params.edge_min_r_neg} "
         "2> {log}"

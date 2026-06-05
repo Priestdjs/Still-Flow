@@ -59,9 +59,10 @@ rule fastp_trim:
 
 
 rule multiqc_report_qc:
-    """生成FastQC汇总报告"""
+    """生成FastQC + fastp 汇总报告"""
     input:
-        expand("results/fastqc_raw/{sample}_1_fastqc.zip", sample=config["samples"])
+        expand("results/fastqc_raw/{sample}_1_fastqc.zip", sample=config["samples"]),
+        expand("results/trimmed/{sample}_fastp.json", sample=config["samples"])
     output:
         "results/fastqc_raw/multiqc_report.html"
     conda:
@@ -69,4 +70,4 @@ rule multiqc_report_qc:
     resources:
         mem_mb = lambda w: config.get("qc", {}).get("multiqc_mem_mb", 4096)
     shell:
-        "multiqc results/fastqc_raw/ -o results/fastqc_raw/ --filename multiqc_report.html --force"
+        "multiqc results/fastqc_raw/ results/trimmed/ -o results/fastqc_raw/ --filename multiqc_report.html --force"

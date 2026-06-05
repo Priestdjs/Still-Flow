@@ -37,53 +37,45 @@ from net_module.visualize import generate_all_figures
 
 
 def build_coexpression_network(timepoint_agg, timepoint_norm, metadata,
-                               window_size=3, r_threshold=0.6, p_threshold=0.05):
+                               window_size=3, r_threshold=None, p_threshold=None):
     """
-    构建共表达网络: Spearman 相关 + FDR 校正。
+    构建共表达网络: Spearman 相关 + 软加权 (|r|^β, β 自动选择)。
 
     非时间序列设计 (single 或 comparison) 直接用全局网络。
     时间序列设计用滑动窗口。
     """
     from scipy.stats import spearmanr
-    from statsmodels.stats.multitest import multipletests
+    from temporal.network import _select_beta, _soft_weight
 
     data = timepoint_agg.values.T  # (n_genes, n_samples)
     n_genes = data.shape[0]
     n_samples = data.shape[1]
 
-    # Spearman 相关 (上三角)
+    # Spearman 相关
     corr = np.zeros((n_genes, n_genes))
-    pval = np.ones((n_genes, n_genes))
     for i in range(n_genes):
         for j in range(i + 1, n_genes):
-            r, p = spearmanr(data[i], data[j])
+            r, _ = spearmanr(data[i], data[j])
             corr[i, j] = corr[j, i] = r
-            pval[i, j] = pval[j, i] = p
     np.fill_diagonal(corr, 1.0)
-    np.fill_diagonal(pval, 0.0)
 
-    # FDR 校正 + |r| 阈值
-    upper_p = [pval[i, j] for i in range(n_genes) for j in range(i + 1, n_genes)]
-    upper_idx = [(i, j) for i in range(n_genes) for j in range(i + 1, n_genes)]
+    # 软加权
+    beta, r2, slope = _select_beta(corr)
+    adj, adj_pos, adj_neg = _soft_weight(corr, beta, sparsify_pct=0.5)
 
-    n_edges = 0
-    adj = np.zeros((n_genes, n_genes))
-    if upper_p:
-        _, p_corrected, _, _ = multipletests(upper_p, alpha=p_threshold, method="fdr_bh")
-        for k, (i, j) in enumerate(upper_idx):
-            r = corr[i, j]
-            if p_corrected[k] < p_threshold and abs(r) >= r_threshold:
-                adj[i, j] = r
-                adj[j, i] = r
-                n_edges += 1
-
-    n_pos = int((adj > 0).sum() / 2)
-    n_neg = int((adj < 0).sum() / 2)
-    print(f"[共表达网络] {n_genes} 节点, {n_edges} 边 (正{n_pos}, 负{n_neg}), "
+    n_edges = int((adj != 0).sum() / 2)
+    n_pos = int((adj_pos > 0).sum() / 2)
+    n_neg = int((adj_neg > 0).sum() / 2)
+    print(f"[共表达网络] {n_genes} 节点, β={beta}, {n_edges} 边 (正{n_pos}, 负{n_neg}), "
           f"{n_samples} 样本")
 
     return {
         "adj_matrix": adj,
+        "adj_pos": adj_pos,
+        "adj_neg": adj_neg,
+        "corr_matrix": corr,
+        "beta": beta,
+        "scale_free_r2": r2,
         "n_edges": n_edges,
         "n_pos_edges": n_pos,
         "n_neg_edges": n_neg,
@@ -118,7 +110,7 @@ class NetPipeline:
         print("\n[2/6] 构建共表达网络")
         net = build_coexpression_network(
             pre["timepoint_agg"], pre["timepoint_norm"], pre["metadata"],
-            r_threshold=self.config.get("r_threshold", 0.6),
+            r_threshold=self.config.get("r_threshold", None),
         )
 
         # ── 3. 功能特征 ──
@@ -160,6 +152,8 @@ class NetPipeline:
             gene_names=pre["species_list"],
             enrichment_df=mod_result["enrichment"],
             output_dir=fig_dir,
+            corr_matrix=net.get("corr_matrix"),
+            beta=net.get("beta"),
         )
 
         self._print_summary(net, mod_result, embeddings)
@@ -188,7 +182,6 @@ def main():
     parser.add_argument("--out_dir", default="results/network")
     parser.add_argument("--design", choices=["single", "comparison", "timeseries"],
                         default="single")
-    parser.add_argument("--r_threshold", type=float, default=0.6)
     parser.add_argument("--embedding_dim", type=int, default=32)
     parser.add_argument("--n_modules", type=int, default=None)
     parser.add_argument("--simulate", action="store_true",

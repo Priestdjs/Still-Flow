@@ -71,15 +71,20 @@ def plot_keystone_subnetwork(
     gene_names: list,
     output_path: Optional[str] = None,
     eggnog_path: Optional[str] = None,
-    graphsage_emb_path: Optional[str] = None,
+    corr_matrix: Optional[np.ndarray] = None,
     n_per_module: int = 30,
+    edge_keep_pct: float = 5.0,
+    edge_keep_pct_neg: float = 5.0,
+    edge_min_r: float = 0.4,
+    edge_min_r_neg: float = 0.4,
+    beta: Optional[int] = None,
     annotated_set: set = None,
 ):
     """
     ggClusterNet 风格环形网络图:
       - 每个模块选 top-30 hub (按 degree)
+      - 边过滤: 正边 top edge_keep_pct% |r|, 负边 top edge_keep_pct_neg% |r|
       - 标签: eggNOG gene_name > COG_category > gene_id
-      - 模块环 + 节点放大
     """
     import matplotlib
     matplotlib.use("Agg")
@@ -139,7 +144,37 @@ def plot_keystone_subnetwork(
 
     # ── 子图邻接矩阵 ──
     sub_adj = adj_matrix[np.ix_(selected_idx, selected_idx)].copy()
-    edge_src = f"Spearman |r| > 0.6 ({int((sub_adj != 0).sum()/2)} edges)"
+
+    # ── 边过滤: 正/负分开, 全尺度百分位 ──
+    r_pos_th = r_neg_th = edge_min_r
+    if corr_matrix is not None:
+        n_full = corr_matrix.shape[0]
+        r_pos_all, r_neg_all = [], []
+        for ci in range(n_full):
+            for cj in range(ci + 1, n_full):
+                rv = corr_matrix[ci, cj]
+                if rv > 0: r_pos_all.append(rv)
+                elif rv < 0: r_neg_all.append(abs(rv))
+        r_pos_all.sort(reverse=True); r_neg_all.sort(reverse=True)
+
+        if r_pos_all:
+            n_keep = max(1, int(len(r_pos_all) * edge_keep_pct / 100))
+            r_pos_th = max(r_pos_all[min(n_keep-1, len(r_pos_all)-1)], edge_min_r)
+        if r_neg_all:
+            n_keep = max(1, int(len(r_neg_all) * edge_keep_pct_neg / 100))
+            r_neg_th = max(r_neg_all[min(n_keep-1, len(r_neg_all)-1)], edge_min_r_neg)
+
+        print(f"[Net] 正边 top {edge_keep_pct}% → |r|≥{r_pos_th:.2f}, "
+              f"负边 top {edge_keep_pct_neg}% → |r|≥{r_neg_th:.2f}")
+
+        sub_corr = corr_matrix[np.ix_(selected_idx, selected_idx)]
+        for ki in range(N):
+            for kj in range(ki + 1, N):
+                rv = sub_corr[ki, kj]
+                if (rv > 0 and rv < r_pos_th) or (rv < 0 and abs(rv) < r_neg_th):
+                    sub_adj[ki, kj] = sub_adj[kj, ki] = 0
+
+    edge_src = f"Pos |r|≥{r_pos_th:.2f}, Neg |r|≥{r_neg_th:.2f} ({int((sub_adj != 0).sum()/2)} edges)"
     print(f"[Net] {edge_src}")
 
     # ── 按模块分组 ──
@@ -252,16 +287,19 @@ def plot_keystone_subnetwork(
     for mod_id in mod_ids_sorted:
         legend_items.append(mpatches.Patch(facecolor=mod_colors_map[mod_id],
             edgecolor="black", linewidth=0.8, label=f"M{mod_id} ({len(mod_groups[mod_id])} genes)"))
-    pos_edge = (sub_adj > 0).sum() / 2; neg_edge = (sub_adj < 0).sum() / 2
-    legend_items.append(Line2D([0], [0], color="#D62728", linewidth=2, label=f"Positive (n={int(pos_edge)})"))
-    legend_items.append(Line2D([0], [0], color="#1F77B4", linewidth=2, label=f"Negative (n={int(neg_edge)})"))
-    ax.legend(handles=legend_items, loc="lower left", fontsize=7,
-             title="Modules & Edges", title_fontsize=8, framealpha=0.92)
+    pos_edge = int((sub_adj > 0).sum() / 2); neg_edge = int((sub_adj < 0).sum() / 2)
+    legend_items.append(Line2D([0], [0], color="#D62728", linewidth=2,
+                        label=f"Positive (|r|≥{r_pos_th:.2f}, n={pos_edge})"))
+    legend_items.append(Line2D([0], [0], color="#1F77B4", linewidth=2,
+                        label=f"Negative (|r|≥{r_neg_th:.2f}, n={neg_edge})"))
+    ax.legend(handles=legend_items, loc="lower left", fontsize=8,
+             title="Modules & Edges", title_fontsize=9, framealpha=0.92)
 
+    n_edges_total = int((sub_adj != 0).sum() / 2)
     ax.set_title(
         f"Keystone Gene Co-expression Subnetwork\n"
-        f"(ggClusterNet — {N} genes, {n_modules} modules, {len(edge_pairs)} edges)\n"
-        f"Edges: {edge_src} | red=positive, blue=negative | node size ∝ degree",
+        f"({N} genes, {n_modules} modules, {n_edges_total} edges, "
+        f"soft-weighted β={beta if beta else 6})",
         fontsize=14, fontweight="bold", pad=18)
     ax.axis("off")
 
@@ -450,6 +488,12 @@ def generate_all_figures(
     output_dir: str,
     sig_df: Optional[pd.DataFrame] = None,
     eggnog_path: Optional[str] = None,
+    corr_matrix: Optional[np.ndarray] = None,
+    beta: Optional[int] = None,
+    edge_keep_pct: float = 5.0,
+    edge_keep_pct_neg: float = 5.0,
+    edge_min_r: float = 0.4,
+    edge_min_r_neg: float = 0.4,
     annotated_set: set = None,
 ):
     """生成全部图表"""
@@ -459,7 +503,14 @@ def generate_all_figures(
     plot_umap_embedding(umap_coords, module_assignments, output_path=str(out / "embedding_umap.pdf"))
     plot_keystone_subnetwork(module_assignments, adj_matrix, gene_names,
                              output_path=str(out / "keystone_circos_gsage.pdf"),
-                             eggnog_path=eggnog_path, annotated_set=annotated_set)
+                             eggnog_path=eggnog_path,
+                             corr_matrix=corr_matrix,
+                             beta=beta,
+                             edge_keep_pct=edge_keep_pct,
+                             edge_keep_pct_neg=edge_keep_pct_neg,
+                             edge_min_r=edge_min_r,
+                             edge_min_r_neg=edge_min_r_neg,
+                             annotated_set=annotated_set)
     plot_enrichment_heatmap(enrichment_df, output_path=str(out / "enrichment_heatmap.pdf"),
                             sig_df=sig_df)
     if sig_df is not None and not sig_df.empty:

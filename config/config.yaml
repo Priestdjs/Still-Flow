@@ -21,13 +21,12 @@
 # ============================================
 # PRJNA904281: 菜豆抗/感枯萎病根际宏转录组 (2026-05 切换)
 # 分组: RsC=抗病根际, ScC=感病根际
-samples: ["SRR22411045", "SRR22411044", "SRR22411033", "SRR22411022", "SRR22411021", "SRR22411020",
-          "SRR22411041", "SRR22411040", "SRR22411039", "SRR22411038", "SRR22411037", "SRR22411036"]
+samples: ["SRR22411044"]
 
 # 实验分组 (用于Net模块组间比较)
 groups:
-  RsC: ["SRR22411045", "SRR22411044", "SRR22411033", "SRR22411022", "SRR22411021", "SRR22411020"]
-  ScC: ["SRR22411041", "SRR22411040", "SRR22411039", "SRR22411038", "SRR22411037", "SRR22411036"]
+  RsC: ["SRR22411044"]
+  ScC: []
 
 # 分析模式: "non_reference" (非参组装), "reference_based" (含参组装), "both"
 analysis:
@@ -77,9 +76,14 @@ rrna_removal:
 
   # sortmeRNA HMM去rRNA (第一道)
   sortmerna:
-    ref_db: "references/rrna/smr_v4.3_default_db.fasta"  # smr_v4.3_default_db.fasta (均衡) | fast_db (快速) | sensitive_db (敏感)
+    ref_db: "references/rrna/silva_combined.fasta"         # SILVA_138.1 LSURef+SSURef NR99 合并库, 覆盖度远优于 smr_v4.3
+    # SILVA 数据库准备 (运行一次):
+    #   wget -O references/rrna/SILVA_138.1_LSURef_NR99_tax_silva.fasta.gz https://www.arb-silva.de/fileadmin/silva_databases/release_138.1/Exports/SILVA_138.1_LSURef_NR99_tax_silva.fasta.gz
+    #   wget -O references/rrna/SILVA_138.1_SSURef_NR99_tax_silva.fasta.gz https://www.arb-silva.de/fileadmin/silva_databases/release_138.1/Exports/SILVA_138.1_SSURef_NR99_tax_silva.fasta.gz
+    #   zcat references/rrna/SILVA_138.1_*_NR99_*.fasta.gz > references/rrna/silva_combined.fasta
+    #   注意: 新数据库需要重新运行 sortmerna_index 构建索引
     threads: 2                    # 线程数 (降至2避免内存竞争)
-    mem_mb: 4096                  # sortmerna索引构建/过滤内存 (MB)
+    mem_mb: 14336                 # sortmerna索引构建/过滤内存 (MB) — 1.1GB SILVA+Rfam 数据库需 12GB+
 
 # ============================================
 # guide0模块 - 非参组装 (宏转录组de novo组装+基因预测+定量)
@@ -90,7 +94,7 @@ non_reference:
   # BBNorm kmer深度归一化: 压缩高丰度冗余, 保留低丰度信号
   bbnorm:
     enabled: true
-    target: 100         # 目标kmer覆盖深度 (x) — 放宽以减少低丰度reads丢失
+    target: 120         # 目标kmer覆盖深度 (x) — 提升至120减少低丰度物种信号损失
     mindepth: 2         # 最低kmer深度, 低于此值的稀有kmers被保留
     threads: 2          # BBMap线程数 (Java, 内存大户)
     java_heap_mb: 4096  # BBNorm Java堆内存 (-Xmx直接传给bbnorm.sh, 防止自动检测覆盖)
@@ -98,7 +102,7 @@ non_reference:
 
   assembly:
     min_contig_length: 500
-    kmer_list: [29, 39, 59, 79, 99, 119]  # MEGAHIT要求奇数k,最小k=29
+    kmer_list: [21, 29, 39, 49, 59, 69, 79, 99, 119, 141]  # 完整kmer阶梯, 覆盖低至高丰度物种, max k=141适配2×150 PE
     presets: "meta-sensitive"                   # MEGAHIT预设参数组
     threads: 4           # MEGAHIT线程数 (de Bruijn图构建)
     mem_mb: 18432        # MEGAHIT内存上限 (实际 --memory 0.75 × 24GB WSL2 ≈ 18GB)
@@ -164,7 +168,7 @@ functional_annotation:
 # Net模块 - 功能共表达网络分析 (策略一)
 # ============================================
 network_analysis:
-  enabled: true
+  enabled: false
 
   preprocessing:                     # 修复: 新增, 原config缺失此节
     min_tpm: 10.0                    # 网络分析前: 最低TPM过滤

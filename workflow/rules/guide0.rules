@@ -182,7 +182,9 @@ rule combine_pangenome:
         "cd-hit -i {output.pangenome_aa} "
         "-o results/genecatalog/pangenome.aa "
         "-c {params.identity} -T {threads} -M {params.cdhit_mem} 2> {log} && "
-        "cp {output.pangenome_nt} results/genecatalog/pangenome.ffn"
+        "python scripts/filter_ffn_by_aa.py "
+        "{output.pangenome_nt} results/genecatalog/pangenome.aa "
+        "results/genecatalog/pangenome.ffn"
 
 
 rule assembly_qc:

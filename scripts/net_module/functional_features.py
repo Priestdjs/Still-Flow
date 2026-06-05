@@ -168,6 +168,8 @@ def build_functional_features(
     pfam_domtbl: Optional[str] = None,
     pfam_clan_tsv: Optional[str] = None,
     n_pfam_clans: int = 50,
+    ref_pfam_clans: Optional[list] = None,
+    force_feature_cols: Optional[list] = None,
 ) -> pd.DataFrame:
     """
     构建基因功能特征矩阵。
@@ -179,6 +181,8 @@ def build_functional_features(
         pfam_domtbl:   hmmscan --domtblout 输出
         pfam_clan_tsv: Pfam-A.clans.tsv 路径
         n_pfam_clans:  保留的 top N Pfam clan 数量
+        ref_pfam_clans: 预定义的 Pfam clan 列表 (背景特征构建时使用, 保持与前景一致)
+        force_feature_cols: 强制包含的列名列表 (用于背景特征与前景对齐)
 
     返回:
         features: (n_genes, n_dims) DataFrame
@@ -235,12 +239,15 @@ def build_functional_features(
     if pfam_domtbl and pfam_clan_tsv and Path(pfam_domtbl).exists():
         clan_map = _load_pfam_clan_map(pfam_clan_tsv)
         gene_clans = _parse_pfam_domtbl(pfam_domtbl, clan_map)
-        # 选 top N 最频繁的 clan
-        from collections import Counter
-        clan_counts = Counter()
-        for clans in gene_clans.values():
-            clan_counts.update(clans)
-        top_clans = [c for c, _ in clan_counts.most_common(n_pfam_clans)]
+        if ref_pfam_clans is not None:
+            top_clans = list(ref_pfam_clans)
+        else:
+            # 选 top N 最频繁的 clan
+            from collections import Counter
+            clan_counts = Counter()
+            for clans in gene_clans.values():
+                clan_counts.update(clans)
+            top_clans = [c for c, _ in clan_counts.most_common(n_pfam_clans)]
         clan_to_idx = {c: i for i, c in enumerate(top_clans)}
         for gene_id, clans in gene_clans.items():
             vec = np.zeros(len(top_clans), dtype=np.float32)
