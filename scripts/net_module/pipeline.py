@@ -1,7 +1,7 @@
 """
 Net 模块流水线 — 策略一: 基于功能共表达网络的群落组织原理解析
 
-完整流程:
+完整流程 (run_single, 旧版):
   1. 加载表达矩阵 + 功能注释
   2. 低丰度过滤 + 标准化
   3. 构建共表达网络 (Spearman 相关 + FDR)
@@ -11,14 +11,27 @@ Net 模块流水线 — 策略一: 基于功能共表达网络的群落组织原
   7. 模块分析: 功能富集 + 桥梁基因 + 枢纽基因
   8. 可视化
 
+完整流程 (run_dual, 新版 — 双轨过滤 + 双模式注释):
+  1. 基础过滤 (≥2样本 TPM>0 AND mean TPM≥1)
+  2. Track A: 全基因 → 方差 top2500 → eggNOG HMM + Pfam → Feature A
+  3. Track B: CDS → 方差 top2500 → eggNOG HMM + Pfam → Feature B
+               CDS 全部 → eggNOG Diamond + Pfam → Feature C (背景)
+  4. 用 all_hvg TPM 构建共表达网络
+  5. GraphSAGE (Feature A) → 嵌入
+  6. 模块发现 (UMAP + K-means)
+  7. 富集分析 (Feature B 前景, Feature C 背景) + 桥梁/枢纽基因
+  8. 可视化 (UMAP + 网络图 + 热图)
+
 设计模式 (通过 design 参数指定):
-  - "single":     单组 → 构建一张网络 → 发现功能模块
+  - "single":     单组 → 构建一张网络 → 发现功能模块 (旧版)
+  - "dual":       双轨 → 双轨过滤 + 双模式注释 (新版)
   - "comparison": 两组比较 → 各组独立建网 → 比较模块结构
   - "timeseries": 时间序列 → 滑动窗口建网 → 追踪模块演化
 """
 
 import sys
 import argparse
+import subprocess
 from pathlib import Path
 import numpy as np
 import pandas as pd
@@ -26,7 +39,10 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent / "scripts"))
 
 # 复用现有的预处理和网络构建
-from temporal.preprocessing import preprocess
+from temporal.preprocessing import (preprocess, load_data, robust_zscore,
+                                     aggregate_by_timepoint,
+                                     basic_filter, load_cds_genes,
+                                     variance_filter, two_track_filter)
 from temporal.simulate_data import simulate_expression
 
 # 新模块
@@ -81,6 +97,54 @@ def build_coexpression_network(timepoint_agg, timepoint_norm, metadata,
         "n_neg_edges": n_neg,
         "species_list": list(timepoint_agg.columns),
     }
+
+
+# ══════════════════════════════════════════════════════════════
+# 工具函数
+# ══════════════════════════════════════════════════════════════
+
+def _extract_fasta(fasta_path: str, gene_ids: list, output_path: str):
+    """从 FASTA 文件中提取指定基因的序列"""
+    target = set(gene_ids)
+    written = 0
+    with open(fasta_path) as fin, open(output_path, "w") as fout:
+        keep = False
+        for line in fin:
+            if line.startswith(">"):
+                seq_id = line[1:].split()[0]
+                keep = seq_id in target
+                if keep:
+                    written += 1
+            if keep:
+                fout.write(line)
+    print(f"  [FASTA] 提取 {written}/{len(target)} 条序列 → {output_path}")
+
+
+def _run_eggnog(mode: str, faa_path: str, out_prefix: str,
+                data_dir: str, threads: int, scripts_dir: str):
+    """调用 run_eggnog.sh"""
+    out_prefix_tsv = out_prefix + (".tsv" if not out_prefix.endswith(".tsv") else "")
+    if Path(out_prefix_tsv).exists() and Path(out_prefix_tsv).stat().st_size > 0:
+        print(f"  [eggNOG] 跳过 (已存在): {out_prefix_tsv}")
+        return
+    script = str(Path(scripts_dir) / "run_eggnog.sh")
+    cmd = ["bash", script, mode, faa_path, out_prefix, data_dir, str(threads)]
+    print(f"  [eggNOG] 运行: {' '.join(cmd)}")
+    subprocess.run(cmd, check=True)
+
+
+def _run_pfam(faa_path: str, out_prefix: str, pfam_db: str,
+              threads: int, scripts_dir: str):
+    """调用 run_pfam.sh"""
+    domtbl_path = out_prefix + ".pfam.domtbl"
+    if Path(domtbl_path).exists() and Path(domtbl_path).stat().st_size > 0:
+        print(f"  [Pfam] 跳过 (已存在): {domtbl_path}")
+        return domtbl_path
+    script = str(Path(scripts_dir) / "run_pfam.sh")
+    cmd = ["bash", script, faa_path, out_prefix, pfam_db, str(threads)]
+    print(f"  [Pfam] 运行: {' '.join(cmd)}")
+    subprocess.run(cmd, check=True)
+    return domtbl_path
 
 
 class NetPipeline:
@@ -159,6 +223,256 @@ class NetPipeline:
         self._print_summary(net, mod_result, embeddings)
         return {"network": net, "embeddings": embeddings, **mod_result}
 
+    # ── 新版: 双轨流水线 ──
+
+    def run_dual(self, tpm_path: str, metadata_path: str,
+                 pangenome_aa: str = None,
+                 pangenome_faa: str = None,
+                 eggnog_data_dir: str = None,
+                 pfam_db: str = None,
+                 pfam_clan_tsv: str = None,
+                 skip_annotation: bool = False,
+                 eggnog_hvg_hmm: str = None,
+                 eggnog_cds_hmm: str = None,
+                 eggnog_cds_diamond: str = None,
+                 pfam_hvg_domtbl: str = None,
+                 pfam_cds_hvg_domtbl: str = None,
+                 pfam_cds_all_domtbl: str = None,
+                 threads: int = 4):
+        """
+        双轨流水线: 双轨基因过滤 + 双模式 eggNOG 注释 + Pfam 联合注释。
+
+        Track A: 全基因 → HVG(2500) → eggNOG HMM + Pfam → Feature A
+                 → 共表达网络 + GraphSAGE + 模块发现
+        Track B: CDS → HVG(2500) → eggNOG HMM + Pfam → Feature B (富集前景)
+                 CDS 全部 → eggNOG Diamond + Pfam → Feature C (富集背景)
+
+        参数:
+            skip_annotation: True 时跳过 eggNOG/Pfam 运行, 直接使用预计算的路径
+            eggnog_*: 预计算的 eggNOG 注释路径 (skip_annotation=True 时使用)
+            pfam_*:    预计算的 Pfam domtbl 路径
+        """
+        print("\n" + "=" * 60)
+        print("  Net 模块 — 双轨过滤 + 双模式注释 (dual)")
+        print("=" * 60)
+
+        out_dir = Path(self.config.get("output_dir", "results/network"))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        top_n = self.config.get("top_n", 2500)
+
+        # ── Step 1: 加载数据 ──
+        print("\n[1/8] 加载数据")
+        raw, meta = load_data(tpm_path, metadata_path)
+        # TPM 是 sample×gene, two_track_filter 期望 gene×sample
+        tpm_gene_x_sample = raw.T  # gene × sample
+
+        # ── Step 2: 双轨过滤 ──
+        print("\n[2/8] 双轨基因过滤")
+        if pangenome_aa is None:
+            raise ValueError("run_dual 需要 --pangenome_aa 参数 (蛋白编码基因列表)")
+        tracks = two_track_filter(tpm_gene_x_sample, pangenome_aa, top_n=top_n)
+
+        # ── Step 3: FASTA 提取 + 注释 ──
+        print("\n[3/8] 基因注释 (eggNOG + Pfam)")
+        annot_dir = out_dir / "annotations"
+        annot_dir.mkdir(parents=True, exist_ok=True)
+
+        if self.config.get("simulate", False):
+            # 模拟模式: 生成 mock 注释
+            egg_hvg, egg_chvg, egg_cds = self._make_mock_annotations(tracks)
+            pfam_hvg = pfam_chvg = pfam_cds = None
+        elif skip_annotation:
+            egg_hvg = eggnog_hvg_hmm
+            egg_chvg = eggnog_cds_hmm
+            egg_cds = eggnog_cds_diamond
+            pfam_hvg = pfam_hvg_domtbl
+            pfam_chvg = pfam_cds_hvg_domtbl
+            pfam_cds = pfam_cds_all_domtbl
+        else:
+            # 从 pangenome_faa 提取序列
+            if pangenome_faa is None:
+                raise ValueError("需要 --pangenome_faa 进行序列提取和注释")
+            scripts_dir = Path(__file__).resolve().parent.parent
+
+            # Track A: all_hvg → HMM + Pfam
+            print("\n  --- Track A: all_hvg (HMM + Pfam) ---")
+            faa_hvg = annot_dir / "all_hvg.faa"
+            _extract_fasta(pangenome_faa, tracks["all_hvg"], faa_hvg)
+            egg_hvg = str(annot_dir / "all_hvg_eggnog_hmm")
+            _run_eggnog("hmm", str(faa_hvg), egg_hvg, eggnog_data_dir, threads, scripts_dir)
+            pfam_hvg = str(annot_dir / "all_hvg.pfam.domtbl")
+            _run_pfam(str(faa_hvg), str(annot_dir / "all_hvg"), pfam_db, threads, scripts_dir)
+
+            # Track B: coding_hvg → HMM + Pfam
+            print("\n  --- Track B: coding_hvg (HMM + Pfam) ---")
+            faa_chvg = annot_dir / "coding_hvg.faa"
+            _extract_fasta(pangenome_faa, tracks["coding_hvg"], faa_chvg)
+            egg_chvg = str(annot_dir / "coding_hvg_eggnog_hmm")
+            _run_eggnog("hmm", str(faa_chvg), egg_chvg, eggnog_data_dir, threads, scripts_dir)
+            pfam_chvg = str(annot_dir / "coding_hvg.pfam.domtbl")
+            _run_pfam(str(faa_chvg), str(annot_dir / "coding_hvg"), pfam_db, threads, scripts_dir)
+
+            # Track B: all_coding → Diamond + Pfam
+            print("\n  --- Track B: all_coding (Diamond + Pfam) ---")
+            faa_cds = annot_dir / "all_coding.faa"
+            _extract_fasta(pangenome_faa, tracks["all_coding"], faa_cds)
+            egg_cds = str(annot_dir / "all_coding_eggnog_diamond")
+            _run_eggnog("diamond", str(faa_cds), egg_cds, eggnog_data_dir, threads, scripts_dir)
+            pfam_cds = str(annot_dir / "all_coding.pfam.domtbl")
+            _run_pfam(str(faa_cds), str(annot_dir / "all_coding"), pfam_db, threads, scripts_dir)
+
+        # ── Step 4: 构建功能特征 ──
+        print("\n[4/8] 构建功能特征向量")
+
+        def _resolve_eggnog_path(path_val):
+            if path_val is None:
+                return None
+            p = str(path_val)
+            return p + ".tsv" if not p.endswith(".tsv") else p
+
+        # Feature A: all_hvg, HMM + Pfam → GraphSAGE 输入
+        feat_a = build_functional_features(
+            eggnog_path=_resolve_eggnog_path(egg_hvg),
+            gene_list=tracks["all_hvg"],
+            pfam_domtbl=pfam_hvg,
+            pfam_clan_tsv=pfam_clan_tsv,
+        )
+        feat_a.to_csv(out_dir / "functional_features_A.tsv", sep="\t")
+
+        # Feature B: coding_hvg, HMM + Pfam → 富集前景
+        feat_b = build_functional_features(
+            eggnog_path=_resolve_eggnog_path(egg_chvg),
+            gene_list=tracks["coding_hvg"],
+            pfam_domtbl=pfam_chvg,
+            pfam_clan_tsv=pfam_clan_tsv,
+            force_feature_cols=list(feat_a.columns),
+        )
+        feat_b.to_csv(out_dir / "functional_features_B.tsv", sep="\t")
+
+        # Feature C: all_coding, Diamond + Pfam → 富集背景
+        feat_c = build_functional_features(
+            eggnog_path=_resolve_eggnog_path(egg_cds),
+            gene_list=tracks["all_coding"],
+            pfam_domtbl=pfam_cds,
+            pfam_clan_tsv=pfam_clan_tsv,
+            force_feature_cols=list(feat_a.columns),
+        )
+        feat_c.to_csv(out_dir / "functional_features_C_background.tsv", sep="\t")
+
+        # ── Step 5: 共表达网络 (all_hvg TPM) ──
+        print("\n[5/8] 构建共表达网络 (all_hvg)")
+        tpm_hvg = tracks["tpm_all_hvg"].T  # sample × gene
+        # 标准化 + 聚合
+        tpm_norm = robust_zscore(tpm_hvg)
+        meta_common = meta[meta["SampleID"].isin(tpm_norm.index)]
+        tp_agg = aggregate_by_timepoint(tpm_hvg, meta_common)
+        tp_norm = robust_zscore(tp_agg)
+
+        net = build_coexpression_network(tp_agg, tp_norm, meta_common)
+
+        # ── Step 6: GraphSAGE ──
+        print("\n[6/8] GraphSAGE 嵌入学习 (Feature A)")
+        embeddings = train_graphsage(
+            adj_matrix=net["adj_matrix"],
+            node_features=feat_a.values.astype(np.float32),
+            embedding_dim=self.config.get("embedding_dim", 32),
+            epochs=self.config.get("graphsage_epochs", 200),
+            verbose=True,
+        )
+        # 保存嵌入
+        emb_df = pd.DataFrame(embeddings, index=tracks["all_hvg"])
+        emb_df.to_csv(out_dir / "graphsage_embeddings.tsv", sep="\t")
+
+        # ── Step 7: 模块发现 + 富集分析 ──
+        print("\n[7/8] 功能模块发现 + 富集分析")
+        # 将 coding_hvg 的模块分配与 all_hvg 对齐
+        # all_hvg 包含 coding 和 non-coding 基因
+        # 富集分析: 前景 = Feature B (coding_hvg), 背景 = Feature C (all_coding)
+        mod_result = run_module_analysis(
+            embeddings=embeddings,
+            functional_features=feat_b,  # Feature B: coding_hvg
+            adj_matrix=net["adj_matrix"],
+            gene_names=tracks["all_hvg"],
+            output_dir=str(out_dir / "functional_modules"),
+            n_clusters=self.config.get("n_modules", None),
+            background_features=feat_c,  # Feature C: all_coding 背景
+        )
+
+        # ── Step 8: 可视化 ──
+        print("\n[8/8] 生成可视化")
+        fig_dir = str(out_dir / "figures")
+        generate_all_figures(
+            umap_coords=mod_result["umap_coords"],
+            module_assignments=mod_result["module_assignments"],
+            adj_matrix=net["adj_matrix"],
+            gene_names=tracks["all_hvg"],
+            enrichment_df=mod_result["enrichment"],
+            output_dir=fig_dir,
+            corr_matrix=net.get("corr_matrix"),
+            beta=net.get("beta"),
+            sig_df=mod_result.get("top_terms"),
+        )
+
+        self._print_summary_dual(net, mod_result, embeddings, tracks)
+        return {
+            "network": net,
+            "embeddings": embeddings,
+            "tracks": tracks,
+            "features": {"A": feat_a, "B": feat_b, "C": feat_c},
+            **mod_result,
+        }
+
+    def _make_mock_annotations(self, tracks: dict):
+        """模拟模式: 生成三套 mock eggNOG 注释"""
+        rng = np.random.default_rng(42)
+        out_dir = Path(self.config.get("output_dir", "results/network")) / "annotations"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        cog_opts = list("ABCDEFGHIJKLMNOPQRS")
+
+        def _write_mock(gene_list, path, seed_off=0):
+            if len(gene_list) == 0:
+                return None
+            rng_local = np.random.default_rng(42 + seed_off)
+            df = pd.DataFrame({
+                "COG_category": [rng_local.choice(cog_opts) for _ in gene_list],
+                "GOs": [",".join(rng_local.choice(
+                    ["GO:0008150", "GO:0003674", "GO:0005575", "-"],
+                    size=rng_local.integers(0, 3), replace=False))
+                    for _ in gene_list],
+            }, index=gene_list)
+            df.index.name = "query"
+            df.to_csv(path, sep="\t")
+            return str(path)
+
+        egg_hvg = _write_mock(tracks["all_hvg"],
+                              out_dir / "all_hvg_eggnog_hmm.tsv", 0)
+        egg_chvg = _write_mock(tracks["coding_hvg"],
+                               out_dir / "coding_hvg_eggnog_hmm.tsv", 1)
+        egg_cds = _write_mock(tracks["all_coding"],
+                              out_dir / "all_coding_eggnog_diamond.tsv", 2)
+        print(f"  [模拟] 生成 mock eggNOG: {len(tracks['all_hvg'])}+"
+              f"{len(tracks['coding_hvg'])}+{len(tracks['all_coding'])} 基因")
+
+        return egg_hvg, egg_chvg, egg_cds
+
+    def _print_summary_dual(self, net, mod, embeddings, tracks):
+        print("\n" + "=" * 60)
+        print("  分析摘要 (双轨)")
+        print("=" * 60)
+        print(f"  基础过滤后: {len(tracks['genes_basic'])} 基因")
+        print(f"  all_hvg:     {len(tracks['all_hvg'])} 基因 (建网+嵌入)")
+        print(f"  coding_hvg:  {len(tracks['coding_hvg'])} 基因 (富集前景)")
+        print(f"  all_coding:  {len(tracks['all_coding'])} 基因 (富集背景)")
+        print(f"  共表达网络: {embeddings.shape[0]} 基因, {net['n_edges']} 边")
+        n_mod = len(set(mod["module_assignments"]["module"]))
+        print(f"  功能模块: {n_mod} 个")
+        n_bridge = (mod["bridge_genes"]["bridge_score"] > 0.5).sum()
+        print(f"  桥梁基因: {n_bridge} 个")
+        print(f"  枢纽基因: {len(mod['hub_genes'])} 个")
+        if not mod["top_terms"].empty:
+            print(f"  显著富集功能项: {len(mod['top_terms'])} 个")
+        print(f"  输出: {self.config.get('output_dir', 'results/network')}/")
+
     def _print_summary(self, net, mod, embeddings):
         print("\n" + "=" * 60)
         print("  分析摘要")
@@ -178,27 +492,46 @@ def main():
     parser = argparse.ArgumentParser(description="Net模块: 功能共表达网络分析")
     parser.add_argument("--tpm", required=True, help="TPM 表达矩阵")
     parser.add_argument("--metadata", required=True, help="样本元数据")
-    parser.add_argument("--eggnog", help="eggNOG 注释文件 (含 COG+GO+KEGG_ko 列)")
+    parser.add_argument("--eggnog", help="eggNOG 注释文件 (含 COG+GO+KEGG_ko 列, single 模式用)")
     parser.add_argument("--out_dir", default="results/network")
-    parser.add_argument("--design", choices=["single", "comparison", "timeseries"],
+    parser.add_argument("--design", choices=["single", "dual", "comparison", "timeseries"],
                         default="single")
     parser.add_argument("--embedding_dim", type=int, default=32)
     parser.add_argument("--n_modules", type=int, default=None)
+    parser.add_argument("--top_n", type=int, default=2500,
+                        help="高变异基因数量 (dual 模式)")
     parser.add_argument("--simulate", action="store_true",
-                        help="使用模拟数据运行 (无功能注释时)")
+                        help="使用模拟数据运行")
+    # dual 模式参数
+    parser.add_argument("--pangenome_aa", help="pangenome.aa 路径 (CDS 列表)")
+    parser.add_argument("--pangenome_faa", help="pangenome 氨基酸序列 (用于序列提取和注释)")
+    parser.add_argument("--eggnog_data_dir", help="eggNOG 数据库目录")
+    parser.add_argument("--pfam_db", help="Pfam HMM 数据库路径")
+    parser.add_argument("--pfam_clan_tsv", help="Pfam clan 映射 TSV")
+    parser.add_argument("--threads", type=int, default=4)
+    parser.add_argument("--skip_annotation", action="store_true",
+                        help="跳过 eggNOG/Pfam 运行, 使用已有注释")
+    # 预计算注释路径 (skip_annotation 时使用)
+    parser.add_argument("--eggnog_hvg_hmm", help="all_hvg HMM eggNOG 路径")
+    parser.add_argument("--eggnog_cds_hmm", help="coding_hvg HMM eggNOG 路径")
+    parser.add_argument("--eggnog_cds_diamond", help="all_coding Diamond eggNOG 路径")
+    parser.add_argument("--pfam_hvg_domtbl", help="all_hvg Pfam domtbl 路径")
+    parser.add_argument("--pfam_cds_hvg_domtbl", help="coding_hvg Pfam domtbl 路径")
+    parser.add_argument("--pfam_cds_all_domtbl", help="all_coding Pfam domtbl 路径")
     args = parser.parse_args()
 
     config = {
         "min_tpm": 10.0,
-        "r_threshold": args.r_threshold,
         "embedding_dim": args.embedding_dim,
         "graphsage_epochs": 200,
         "output_dir": args.out_dir,
         "n_modules": args.n_modules,
+        "top_n": args.top_n,
+        "simulate": args.simulate,
     }
 
     if args.simulate:
-        print(">>> 使用模拟数据 (无功能注释, 将用随机特征代替)")
+        print(">>> 使用模拟数据")
         species_table, metadata = simulate_expression(seed=42)
         sim_dir = Path(args.out_dir) / "simulated"
         sim_dir.mkdir(parents=True, exist_ok=True)
@@ -207,33 +540,37 @@ def main():
         args.tpm = str(sim_dir / "species_table.csv")
         args.metadata = str(sim_dir / "metadata.csv")
 
-        # 生成模拟 eggNOG 格式的注释文件 (gene → COG_category 列)
-        n_genes = species_table.shape[1]
-        gene_names = list(species_table.columns)
+        # 为 dual 模式生成模拟 pangenome.aa
+        if args.design == "dual" and args.pangenome_aa is None:
+            n_genes = species_table.shape[1]
+            gene_names = list(species_table.columns)
+            # 约 70% 的基因标记为 CDS
+            rng = np.random.default_rng(42)
+            n_cds = int(n_genes * 0.7)
+            cds_genes = list(rng.choice(gene_names, size=n_cds, replace=False))
+            mock_aa = sim_dir / "pangenome.aa"
+            with open(mock_aa, "w") as f:
+                for g in cds_genes:
+                    f.write(f">{g}\nMOCKPROTEINSEQ\n")
+            args.pangenome_aa = str(mock_aa)
+            print(f"  模拟 pangenome.aa: {n_cds}/{n_genes} CDS 基因")
 
-        # 随机分配 COG 字母
-        rng = np.random.default_rng(42)
-        cog_letters = rng.choice(list("ABCDEFGHIJKLMNOPQRS"), size=n_genes, replace=True)
-
-        # 随机选择 GO terms (让不同基因有不同组合)
-        go_options = ["GO:0008150", "GO:0003674", "GO:0005575"]
-        go_col = []
-        for _ in range(n_genes):
-            n_go = rng.integers(0, 4)
-            selected = list(rng.choice(go_options, size=min(n_go, len(go_options)), replace=False))
-            go_col.append(",".join(selected) if selected else "-")
-        mock_eggnog = pd.DataFrame({
-            "COG_category": cog_letters,
-            "GOs": go_col,
-        }, index=gene_names)
-        mock_eggnog.index.name = "query"
-
-        mock_eggnog_path = sim_dir / "mock_eggnog_annotations.tsv"
-        mock_eggnog.to_csv(mock_eggnog_path, sep="\t")
-        args.eggnog = str(mock_eggnog_path)
-        print(f"  模拟 eggNOG 注释: {n_genes}基因, "
-              f"{mock_eggnog['COG_category'].nunique()} 种 COG 类别")
-        print(f"  ⚠ 随机注释仅供调试, 真实分析请提供 eggNOG 注释")
+        # 为 single 模式生成 mock eggNOG
+        if args.design == "single":
+            n_genes = species_table.shape[1]
+            gene_names = list(species_table.columns)
+            rng = np.random.default_rng(42)
+            mock_eggnog = pd.DataFrame({
+                "COG_category": rng.choice(list("ABCDEFGHIJKLMNOPQRS"), size=n_genes),
+                "GOs": [",".join(rng.choice(
+                    ["GO:0008150", "GO:0003674", "GO:0005575", "-"],
+                    size=rng.integers(0, 3), replace=False))
+                    for _ in range(n_genes)],
+            }, index=gene_names)
+            mock_eggnog.index.name = "query"
+            mock_eggnog_path = sim_dir / "mock_eggnog_annotations.tsv"
+            mock_eggnog.to_csv(mock_eggnog_path, sep="\t")
+            args.eggnog = str(mock_eggnog_path)
 
     pipe = NetPipeline(config)
 
@@ -243,8 +580,26 @@ def main():
             metadata_path=args.metadata,
             eggnog_path=args.eggnog,
         )
+    elif args.design == "dual":
+        pipe.run_dual(
+            tpm_path=args.tpm,
+            metadata_path=args.metadata,
+            pangenome_aa=args.pangenome_aa,
+            pangenome_faa=args.pangenome_faa,
+            eggnog_data_dir=args.eggnog_data_dir,
+            pfam_db=args.pfam_db,
+            pfam_clan_tsv=args.pfam_clan_tsv,
+            skip_annotation=args.skip_annotation,
+            eggnog_hvg_hmm=args.eggnog_hvg_hmm,
+            eggnog_cds_hmm=args.eggnog_cds_hmm,
+            eggnog_cds_diamond=args.eggnog_cds_diamond,
+            pfam_hvg_domtbl=args.pfam_hvg_domtbl,
+            pfam_cds_hvg_domtbl=args.pfam_cds_hvg_domtbl,
+            pfam_cds_all_domtbl=args.pfam_cds_all_domtbl,
+            threads=args.threads,
+        )
     else:
-        print(f"设计模式 '{args.design}' 暂未实现, 请使用 'single'")
+        print(f"设计模式 '{args.design}' 暂未实现, 使用 'single' 或 'dual'")
 
 
 if __name__ == "__main__":

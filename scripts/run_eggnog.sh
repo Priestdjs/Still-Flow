@@ -1,51 +1,85 @@
 #!/bin/bash
-# Wrapper: run Diamond (fast, no iterate) then eggNOG annotation
-# Usage: run_eggnog.sh <input.faa> <output_prefix> <data_dir> <threads> [block_size]
+# Wrapper: eggNOG annotation with two modes
+# Usage:
+#   Diamond mode:  run_eggnog.sh diamond <input.faa> <output_prefix> <data_dir> <threads> [block_size]
+#   HMM mode:      run_eggnog.sh hmm     <input.faa> <output_prefix> <data_dir> <threads>
 set -euo pipefail
 
-INPUT="$1"
-OUT_PREFIX="$2"
-DATA_DIR="$3"
-THREADS="${4:-4}"
-BLOCK_SIZE="${5:-1.0}"
+MODE="${1:-diamond}"
+INPUT="$2"
+OUT_PREFIX="$3"
+DATA_DIR="$4"
+THREADS="${5:-4}"
+BLOCK_SIZE="${6:-1.0}"
 OUT_DIR=$(dirname "$OUT_PREFIX")
 mkdir -p "$OUT_DIR"
 
-HITS_FILE="${OUT_PREFIX}.emapper.hits"
-SEED_FILE="${OUT_PREFIX}.emapper.seed_orthologs"
-ANN_FILE="${OUT_PREFIX}.tsv"
+case "$MODE" in
+  diamond)
+    echo "========================================="
+    echo "  eggNOG Diamond mode"
+    echo "========================================="
 
-# Step 1: Diamond blastp (very-sensitive, 对短ORF和远缘序列更灵敏)
-echo "[1/2] Running Diamond blastp (very-sensitive, block-size=$BLOCK_SIZE)..."
-diamond blastp \
-  -d "${DATA_DIR}/eggnog_proteins.dmnd" \
-  -q "$INPUT" \
-  --threads "$THREADS" \
-  --very-sensitive \
-  -e 0.001 \
-  -k 3 \
-  --block-size "$BLOCK_SIZE" \
-  --tmpdir /tmp \
-  --outfmt 6 qseqid sseqid evalue bitscore qstart qend sstart send pident qcovhsp scovhsp \
-  -o "$HITS_FILE"
+    HITS_FILE="${OUT_PREFIX}.emapper.hits"
 
-echo "  Diamond done. $(wc -l < "$HITS_FILE") hits."
+    # Step 1: Diamond blastp
+    echo "[1/2] Running Diamond blastp (very-sensitive, block-size=$BLOCK_SIZE)..."
+    diamond blastp \
+      -d "${DATA_DIR}/eggnog_proteins.dmnd" \
+      -q "$INPUT" \
+      --threads "$THREADS" \
+      --very-sensitive \
+      -e 0.001 \
+      -k 3 \
+      --block-size "$BLOCK_SIZE" \
+      --tmpdir /tmp \
+      --outfmt 6 qseqid sseqid evalue bitscore qstart qend sstart send pident qcovhsp scovhsp \
+      -o "$HITS_FILE"
 
-# Step 2: emapper annotation (use base conda emapper with Python 3.13)
-echo "[2/2] Running eggNOG annotation..."
-emapper.py \
-  --annotate_hits_table "$HITS_FILE" \
-  -i "$INPUT" \
-  -o "$OUT_PREFIX" \
-  --data_dir "$DATA_DIR" \
-  -m no_search \
-  --cpu "$THREADS" \
-  --no_file_comments \
-  --override
+    echo "  Diamond done. $(wc -l < "$HITS_FILE") hits."
+
+    # Step 2: emapper annotation
+    echo "[2/2] Running eggNOG annotation..."
+    emapper.py \
+      --annotate_hits_table "$HITS_FILE" \
+      -i "$INPUT" \
+      -o "$OUT_PREFIX" \
+      --data_dir "$DATA_DIR" \
+      -m no_search \
+      --cpu "$THREADS" \
+      --no_file_comments \
+      --override
+
+    # emapper with -m no_search produces .emapper.annotations
+    cp "${OUT_PREFIX}.emapper.annotations" "${OUT_PREFIX}.tsv"
+    touch "${OUT_PREFIX}.emapper.seed_orthologs"
+    ;;
+
+  hmm)
+    echo "========================================="
+    echo "  eggNOG HMM mode (HMMER)"
+    echo "========================================="
+
+    echo "[1/1] Running eggNOG-mapper with HMMER..."
+    emapper.py \
+      -i "$INPUT" \
+      -o "$OUT_PREFIX" \
+      --data_dir "$DATA_DIR" \
+      -m hmmer \
+      --cpu "$THREADS" \
+      --no_file_comments \
+      --override
+
+    # emapper with -m hmmer produces .emapper.annotations
+    cp "${OUT_PREFIX}.emapper.annotations" "${OUT_PREFIX}.tsv"
+    touch "${OUT_PREFIX}.emapper.seed_orthologs"
+    ;;
+
+  *)
+    echo "Error: unknown mode '$MODE'. Use 'diamond' or 'hmm'."
+    exit 1
+    ;;
+esac
 
 echo "  Annotation done."
-# emapper with -m no_search produces .emapper.annotations, not .tsv or .emapper.seed_orthologs
-# Create the expected output files for snakemake
-cp "${OUT_PREFIX}.emapper.annotations" "${OUT_PREFIX}.tsv"
-touch "${OUT_PREFIX}.emapper.seed_orthologs"
 ls -lh "${OUT_PREFIX}"*

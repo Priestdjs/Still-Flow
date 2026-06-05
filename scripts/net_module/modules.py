@@ -133,6 +133,7 @@ def module_enrichment(
     functional_features: pd.DataFrame,
     top_n_terms: int = 5,
     alpha: float = 0.05,
+    background_features: Optional[pd.DataFrame] = None,
 ) -> pd.DataFrame:
     """
     对每个模块做功能富集分析。
@@ -140,6 +141,15 @@ def module_enrichment(
     方法: Mann-Whitney U test比较模块内外的功能特征分布差异,
           FDR校正 (Benjamini-Hochberg) 多重检验。
           同时计算fold-change = mod_mean / (bg_mean + 1e-6)。
+
+    参数:
+        module_assignments: 基因→模块映射, 列=[gene, module]
+        functional_features: 前景基因的功能特征矩阵 (n_genes_fg, f)
+        top_n_terms: 每个模块报告的 top 显著项数
+        alpha: FDR 显著性阈值
+        background_features: 外部背景基因的功能特征矩阵 (n_genes_bg, f)。
+                             为 None 时用模块外基因作为背景（原行为）。
+                             传入时使用该矩阵的全部基因作为统一背景。
 
     返回:
         enrichment: (n_modules × n_features) 的 fold-change 表
@@ -158,23 +168,60 @@ def module_enrichment(
     enrichment_rows = []
     top_terms_data = []
 
+    # ── 背景特征: 可以外部指定 ──
+    if background_features is not None:
+        bg_feat_mat = background_features.values.astype(float)
+        bg_feat_names = list(background_features.columns)
+        # 确保前景和背景特征列对齐
+        if bg_feat_names != feat_names:
+            # 取交集列
+            common_cols = [c for c in feat_names if c in bg_feat_names]
+            feat_names_use = common_cols
+            print(f"[富集] 外部背景: {background_features.shape[0]}基因, "
+                  f"列对齐 {len(feat_names)}→{len(common_cols)}")
+        else:
+            feat_names_use = feat_names
+            print(f"[富集] 外部背景: {background_features.shape[0]}基因, "
+                  f"列名完全对齐 ({len(feat_names)}维)")
+        use_external_bg = True
+    else:
+        bg_feat_mat = feat_mat
+        bg_feat_names = feat_names
+        feat_names_use = feat_names
+        use_external_bg = False
+
     for mod in modules:
         mod_genes = [g for g in assign.index
                      if g in genes and assign.loc[g, "module"] == mod]
-        bg_genes = [g for g in assign.index
-                    if g in genes and assign.loc[g, "module"] != mod]
 
         if len(mod_genes) < 3:
             continue
 
         mod_idx = [list(genes).index(g) for g in mod_genes if g in genes]
-        bg_idx = [list(genes).index(g) for g in bg_genes if g in genes]
+
+        if use_external_bg:
+            # 外部背景: 取所有背景基因
+            bg_idx = list(range(len(bg_feat_mat)))
+            bg_mean_text = "external_all"
+        else:
+            # 默认: 模块外基因作为背景
+            bg_genes = [g for g in assign.index
+                        if g in genes and assign.loc[g, "module"] != mod]
+            bg_idx = [list(genes).index(g) for g in bg_genes if g in genes]
+            bg_mean_text = "other_modules"
 
         if len(mod_idx) < 3 or len(bg_idx) < 3:
             continue
 
         mod_values = feat_mat[mod_idx]
-        bg_values = feat_mat[bg_idx]
+        # 取通过列对齐后实际使用的列索引
+        if feat_names_use != feat_names:
+            feat_col_idx = [list(feat_names).index(c) for c in feat_names_use]
+            mod_values = mod_values[:, feat_col_idx]
+            bg_all = bg_feat_mat[:, feat_col_idx]
+        else:
+            bg_all = bg_feat_mat
+        bg_values = bg_all[bg_idx]
 
         mod_mean = mod_values.mean(axis=0)
         bg_mean = bg_values.mean(axis=0)
@@ -184,9 +231,9 @@ def module_enrichment(
         enrichment = np.nan_to_num(enrichment, nan=0.0)
 
         # Mann-Whitney U test for each feature dimension
-        p_values = np.ones(len(feat_names))
-        for i in range(len(feat_names)):
-            # 检查两个组是否所有值都相同 (不支持不同大小数组直接 == )
+        n_feat = len(feat_names_use)
+        p_values = np.ones(n_feat)
+        for i in range(n_feat):
             mv = mod_values[:, i]
             bv = bg_values[:, i]
             if (np.std(mv) == 0 and np.std(bv) == 0 and mv[0] == bv[0]):
@@ -207,10 +254,10 @@ def module_enrichment(
         )
 
         row = {"module": mod}
-        row.update({feat_names[i]: enrichment[i] for i in range(len(feat_names))})
+        row.update({feat_names_use[i]: enrichment[i] for i in range(n_feat)})
         enrichment_rows.append(row)
 
-        # Top-N: sort by abs log2 fold-change, report if FDR significant (both enriched & depleted)
+        # Top-N: sort by abs log2 fold-change, report if FDR significant
         sorted_idx = np.argsort(np.abs(np.log2(np.clip(enrichment, 1e-6, None))))[::-1]
         rank = 0
         for idx in sorted_idx:
@@ -221,7 +268,7 @@ def module_enrichment(
                 top_terms_data.append({
                     "module": mod,
                     "rank": rank,
-                    "feature": feat_names[idx],
+                    "feature": feat_names_use[idx],
                     "fold_change": round(enrichment[idx], 2),
                     "p_value": round(float(p_values[idx]), 4),
                     "p_adj": round(float(p_corrected[idx]), 4),
@@ -331,9 +378,14 @@ def run_module_analysis(
     output_dir: Optional[str] = None,
     n_clusters: Optional[int] = None,
     min_cluster_size: int = 5,
+    background_features: Optional[pd.DataFrame] = None,
 ) -> dict:
     """
     完整的模块分析流水线。
+
+    参数:
+        background_features: 外部指定的背景功能特征 (n_genes_bg, f)。
+                             为 None 时用模块外基因作为背景。
 
     返回字典:
       - umap_coords: UMAP 2D 坐标
@@ -356,7 +408,10 @@ def run_module_analysis(
     )
 
     # Step 3: 功能富集
-    enrichment_df, top_terms = module_enrichment(assignments, functional_features)
+    enrichment_df, top_terms = module_enrichment(
+        assignments, functional_features,
+        background_features=background_features,
+    )
 
     # Step 4: 桥梁基因
     bridges = identify_bridge_genes(assignments, adj_matrix, gene_names)

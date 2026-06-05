@@ -1,27 +1,27 @@
 """
 数据预处理模块 - 加载、过滤、标准化
 
-处理流程:
+处理流程 (旧版, 向后兼容):
   1. 读取CSV: 样本×物种的TPM矩阵
   2. 低丰度过滤: 在>50%样本中 TPM < 10 的物种剔除
   3. Robust Z-score 标准化: 对每个物种独立做 (中位数居中, IQR缩放)
-     (选择Z-score而非CLR: TPM不是原始组成型计数, CLR的前提假设不成立)
   4. 按时间点聚合生物学重复 (取均值, 用于网络构建和降维)
+
+双轨过滤 (新版):
+  1. 基础过滤: >=2样本TPM>0 AND mean TPM >= 1
+  2. Track A: 全基因 → 方差 top 2500 → all_hvg
+  3. Track B: protein-coding (pangenome.aa) → 方差 top 2500 → coding_hvg
+     同时保留全部 coding 基因作为富集背景
 
 输入要求:
   - species_table.csv: 行=Sample, 列=Species, 值=TPM
   - metadata.csv: 列必须包含 SampleID, Timepoint
-
-输出:
-  - filtered_table: 过滤后的物种表 (样本×物种)
-  - normalized_table: Z-score标准化后的表
-  - timepoint_agg: 按时间点聚合后的表 (时间点×物种, 取重复均值)
 """
 
 import numpy as np
 import pandas as pd
 from pathlib import Path
-from typing import Optional
+from typing import Optional, List, Set
 
 
 def load_data(
@@ -177,5 +177,158 @@ def preprocess(
     print(f"\n[预处理完成] 最终: {len(result['species_list'])} 物种, "
           f"{result['filtered'].shape[0]} 样本")
     print(result["filtered"].iloc[:3, :6])
+
+    return result
+
+
+# ══════════════════════════════════════════════════════════════
+# 双轨过滤 - 新版
+# ══════════════════════════════════════════════════════════════
+
+def basic_filter(
+    table: pd.DataFrame,
+    min_tpm: float = 0.0,
+    min_samples: int = 2,
+    mean_tpm_min: float = 1.0,
+) -> pd.DataFrame:
+    """
+    基础过滤: 保留在 >= min_samples 个样本中 TPM > min_tpm
+               且 mean TPM >= mean_tpm_min 的基因。
+
+    参数:
+        table: (n_genes, n_samples) TPM 矩阵, 行=基因, 列=样本
+        min_tpm: TPM 下限
+        min_samples: 最少表达样本数
+        mean_tpm_min: 平均 TPM 下限
+
+    返回:
+        filtered: (n_genes_kept, n_samples) 过滤后的 TPM 矩阵
+    """
+    n_before = table.shape[0]
+
+    # 条件1: 在 >= min_samples 个样本中 TPM > min_tpm
+    expressed_mask = (table > min_tpm).sum(axis=1) >= min_samples
+    # 条件2: mean TPM >= mean_tpm_min
+    mean_mask = table.mean(axis=1) >= mean_tpm_min
+    keep = expressed_mask & mean_mask
+
+    filtered = table.loc[keep, :]
+    n_after = filtered.shape[0]
+    removed = n_before - n_after
+
+    print(f"[基础过滤] >= {min_samples}样本 TPM>{min_tpm} AND mean TPM≥{mean_tpm_min}")
+    print(f"  剔除 {removed}/{n_before} 基因, 保留 {n_after} 基因")
+    return filtered
+
+
+def load_cds_genes(pangenome_aa: str) -> Set[str]:
+    """
+    从 pangenome.aa (氨基酸 FASTA) 提取蛋白编码基因 ID 集合。
+
+    逻辑: 在 .aa 文件中有序列头的基因即有翻译产物 → 蛋白编码基因。
+    """
+    cds = set()
+    with open(pangenome_aa) as f:
+        for line in f:
+            if line.startswith(">"):
+                cds.add(line[1:].split()[0])
+    print(f"[CDS] pangenome.aa 中 {len(cds)} 个蛋白编码基因")
+    return cds
+
+
+def variance_filter(
+    table: pd.DataFrame,
+    top_n: int = 2500,
+) -> tuple:
+    """
+    按方差排序取 top_n 高变异基因。
+
+    参数:
+        table: (n_genes, n_samples) TPM 矩阵, 行=基因, 列=样本
+        top_n: 保留的高变异基因数量
+
+    返回:
+        (filtered_table, gene_list)
+    """
+    n_before = table.shape[0]
+    if n_before <= top_n:
+        print(f"[方差筛选] 基因数({n_before}) <= top_n({top_n}), 全部保留")
+        return table.copy(), list(table.index)
+
+    variances = table.var(axis=1)
+    top_genes = variances.nlargest(top_n).index.tolist()
+    filtered = table.loc[top_genes]
+    print(f"[方差筛选] {n_before} → {top_n} 高变异基因, "
+          f"方差范围 [{variances[top_genes].min():.1f}, {variances[top_genes].max():.1f}]")
+
+    return filtered, top_genes
+
+
+def two_track_filter(
+    tpm: pd.DataFrame,
+    pangenome_aa: str,
+    top_n: int = 2500,
+    min_tpm: float = 0.0,
+    min_samples: int = 2,
+    mean_tpm_min: float = 1.0,
+) -> dict:
+    """
+    双轨基因过滤。
+
+    Track A: 全基因 → 基础过滤 → 方差 top_n → all_hvg
+    Track B: 全基因 → 基础过滤 → CDS 子集 → 方差 top_n → coding_hvg
+             + 全部 CDS (作为富集分析背景)
+
+    参数:
+        tpm: (n_genes, n_samples) TPM 矩阵, 行=基因, 列=样本
+        pangenome_aa: pangenome.aa 路径 (蛋白编码基因列表)
+        top_n: 高变异基因数量
+        min_tpm, min_samples, mean_tpm_min: 基础过滤参数
+
+    返回:
+        {
+            "genes_all":          [...],   # 基础过滤后的全部基因
+            "all_hvg":            [...],   # 全基因 HVG (2500)
+            "coding_hvg":         [...],   # CDS HVG (2500)
+            "all_coding":         [...],   # 全部 CDS 基因
+            "tpm_all_hvg":        DataFrame,
+            "tpm_coding_hvg":     DataFrame,
+            "tpm_all_coding":     DataFrame,
+        }
+    """
+    # ── Step 1: 基础过滤 ──
+    genes_basic = basic_filter(tpm, min_tpm=min_tpm, min_samples=min_samples,
+                               mean_tpm_min=mean_tpm_min)
+
+    # ── Step 2: Track A — 全基因 HVG ──
+    tpm_all_hvg, all_hvg_genes = variance_filter(genes_basic, top_n=top_n)
+
+    # ── Step 3: CDS 识别 ──
+    cds_set = load_cds_genes(pangenome_aa)
+
+    # ── Step 4: Track B — CDS 子集 ──
+    # genes_basic 的 index 是基因名 (gene×sample 方向)
+    cds_in_basic = [g for g in genes_basic.index if g in cds_set]
+    tpm_all_coding = genes_basic.loc[cds_in_basic]
+    print(f"[CDS交集] 基础过滤后 {len(cds_in_basic)}/{len(cds_set)} 个 CDS 基因在表达矩阵中")
+
+    # Track B: CDS → 方差 top_n HVG
+    tpm_coding_hvg, coding_hvg_genes = variance_filter(tpm_all_coding, top_n=top_n)
+
+    result = {
+        "genes_basic": list(genes_basic.index),
+        "all_hvg": all_hvg_genes,
+        "coding_hvg": coding_hvg_genes,
+        "all_coding": cds_in_basic,
+        "tpm_all_hvg": tpm_all_hvg,
+        "tpm_coding_hvg": tpm_coding_hvg,
+        "tpm_all_coding": tpm_all_coding,
+    }
+
+    print(f"\n[双轨过滤完成]")
+    print(f"  基础过滤后基因: {len(result['genes_basic'])}")
+    print(f"  all_hvg:        {len(all_hvg_genes)}")
+    print(f"  coding_hvg:     {len(coding_hvg_genes)}")
+    print(f"  all_coding:     {len(cds_in_basic)}")
 
     return result

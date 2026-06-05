@@ -190,6 +190,12 @@ def build_functional_features(
     if gene_list is None:
         raise ValueError("必须提供 gene_list")
 
+    # 空基因列表直接返回空 DataFrame
+    if len(gene_list) == 0:
+        print("[功能特征] 空基因列表, 返回空 DataFrame")
+        return pd.DataFrame(index=gene_list)
+
+    # ── eggNOG 注释 ──
     cog_features = {}
     go_features = {}
     ko_features = {}
