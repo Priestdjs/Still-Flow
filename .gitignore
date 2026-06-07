@@ -7,7 +7,7 @@ conda-envs/
 # 注意：workflow/envs/ 是配置文件，需要提交到GitHub
 
 # 不提交本地创建的conda环境（运行后自动生成）
-envs/
+/envs/
 
 # 结果和日志
 results/

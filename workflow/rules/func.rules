@@ -16,17 +16,18 @@ rule eggnog_annotate:
             "sens_mode", "more-sensitive"),
         block_size = lambda w: config.get("functional_annotation", {}).get(
             "diamond_block_size", 1.0),
+        eggnog_data_dir = EGGNOG_DATA_DIR,
     conda:
         "../envs/func.yaml"
     log:
         "logs/eggnog/annotate.log"
     threads: lambda w: config.get("functional_annotation", {}).get("threads", 4)
     resources:
-        mem_mb = lambda w: config.get("functional_annotation", {}).get("mem_mb", 12288)
+        mem_mb = lambda w: config.get("functional_annotation", {}).get("mem_mb", 32000)
     shell:
-        "bash /home/heaven/rna/scripts/run_eggnog.sh "
+        "bash scripts/run_eggnog.sh diamond "
         "{input.pangenome_aa} {params.out_prefix} "
-        "/home/heaven/miniconda3/lib/python3.13/site-packages/data "
+        "{params.eggnog_data_dir} "
         "{threads} {params.block_size} "
         "2> {log}"
 
@@ -94,7 +95,7 @@ rule generate_count_matrix:
     params:
         samples = ",".join(config["samples"])
     shell:
-        "PYTHONPATH=/home/heaven/rna python /home/heaven/rna/scripts/generate_count_matrix.py {params.samples} results {output.count_matrix}"
+        "PYTHONPATH=. python scripts/generate_count_matrix.py {params.samples} {RESULTS_DIR} {output.count_matrix}"
 
 
 rule generate_tpm_matrix:
@@ -106,7 +107,7 @@ rule generate_tpm_matrix:
     params:
         samples = ",".join(config["samples"])
     shell:
-        "PYTHONPATH=/home/heaven/rna python /home/heaven/rna/scripts/generate_tpm_matrix.py {params.samples} results {output.tpm_matrix}"
+        "PYTHONPATH=. python scripts/generate_tpm_matrix.py {params.samples} {RESULTS_DIR} {output.tpm_matrix}"
 
 
 rule filter_low_abundance:
@@ -121,88 +122,118 @@ rule filter_low_abundance:
         min_tpm = lambda w: config["non_reference"]["quantification"]["min_tpm"],
         min_counts = lambda w: config["non_reference"]["quantification"]["min_counts"]
     shell:
-        "PYTHONPATH=/home/heaven/rna python /home/heaven/rna/scripts/filter_low_abundance.py "
+        "PYTHONPATH=. python scripts/filter_low_abundance.py "
         "{input.count_matrix} {input.tpm_matrix} "
         "{params.min_tpm} {params.min_counts} "
         "{output.filtered_count} {output.filtered_tpm}"
 
 
-# ── 网络分析数据准备 (CDS + MAD高变异筛选, 土壤宏转录组专用) ──
-rule prepare_network_input:
-    """为网络分析准备输入: CDS仅蛋白编码 + 去噪 + MAD高变异"""
+# ── 基因过滤 + FASTA 提取 ──
+# coding_hvg: CDS → 方差 top2500 → 网络分析 + 富集前景
+# all_coding: 全部 CDS → 富集背景
+rule prepare_dual_tracks:
+    """coding_hvg + all_coding 基因集 + FASTA"""
     input:
-        tpm      = f"{RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv",
-        cds_list = f"{RESULTS_DIR}/genecatalog/pangenome.aa",
-        metadata = f"{RESULTS_DIR}/../data/metadata.csv",
+        tpm            = f"{RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv",
+        pangenome_aa   = f"{RESULTS_DIR}/genecatalog/pangenome.aa",
+        metadata       = f"{DATA_DIR}/metadata.csv",
     output:
-        species_table = f"{RESULTS_DIR}/network/species_table_filtered.tsv",
-        species_norm  = f"{RESULTS_DIR}/network/species_table_norm.tsv",
+        coding_hvg_list = f"{RESULTS_DIR}/network/coding_hvg_genes.txt",
+        all_coding_list = f"{RESULTS_DIR}/network/all_coding_genes.txt",
+        faa_coding_hvg  = f"{RESULTS_DIR}/network/fa/coding_hvg.faa",
+        faa_all_coding  = f"{RESULTS_DIR}/network/fa/all_coding.faa",
+        tpm_coding_hvg  = f"{RESULTS_DIR}/network/tpm_coding_hvg.tsv",
+        tpm_all_coding  = f"{RESULTS_DIR}/network/tpm_all_coding.tsv",
     params:
         top_n = lambda w: config.get("network_analysis", {}).get("preprocessing", {}).get("top_n", 2500),
     conda:
         "../envs/net.yaml"
     log:  f"{LOGS_DIR}/network/prepare.log"
     shell:
-        "python scripts/prepare_network_input.py "
-        "--tpm {input.tpm} --cds_list {input.cds_list} "
+        "python scripts/prepare_dual_tracks.py "
+        "--tpm {input.tpm} "
+        "--pangenome_aa {input.pangenome_aa} "
         "--metadata {input.metadata} "
-        "--output {output.species_table} "
+        "--out_dir {RESULTS_DIR}/network "
         "--top_n {params.top_n} "
         "2> {log}"
 
 
-# ── 物种级 eggNOG 注释 ──
-rule eggnog_annotate_species:
-    """对 species_table 基因做 eggNOG 功能注释"""
+# ── eggNOG 注释: coding_hvg (Diamond, 富集前景) ──
+rule eggnog_annotate_coding_hvg:
+    """对 coding_hvg 基因做 eggNOG Diamond 注释 → Feature B"""
     input:
-        species_table = f"{RESULTS_DIR}/network/species_table_filtered.tsv",
-        pangenome_aa  = f"{RESULTS_DIR}/genecatalog/pangenome.aa",
+        faa = f"{RESULTS_DIR}/network/fa/coding_hvg.faa",
     output:
-        annotations = f"{RESULTS_DIR}/annotation/eggnog/species_annotations.tsv",
-        query_faa   = "/tmp/species_query.faa",  # 供 pfam_annotate 复用
+        annotations     = f"{RESULTS_DIR}/annotation/eggnog/coding_hvg_annotations.tsv",
+        hits            = f"{RESULTS_DIR}/annotation/eggnog/coding_hvg_annotations.emapper.hits",
+        seed_orthologs  = f"{RESULTS_DIR}/annotation/eggnog/coding_hvg_annotations.emapper.seed_orthologs",
     params:
-        out_prefix = f"{RESULTS_DIR}/annotation/eggnog/species_annotations",
-        sens_mode = lambda w: config.get("functional_annotation", {}).get("sens_mode", "more-sensitive"),
+        out_prefix = f"{RESULTS_DIR}/annotation/eggnog/coding_hvg_annotations",
+        eggnog_data_dir = EGGNOG_DATA_DIR,
         block_size = lambda w: config.get("functional_annotation", {}).get("diamond_block_size", 1.0),
     conda:
         "../envs/func.yaml"
     log:
-        f"{LOGS_DIR}/eggnog/species_annotate.log"
+        f"{LOGS_DIR}/eggnog/coding_hvg_annotate.log"
     threads: lambda w: config.get("functional_annotation", {}).get("threads", 4)
     resources:
-        mem_mb = lambda w: config.get("functional_annotation", {}).get("mem_mb", 12288)
+        mem_mb = lambda w: config.get("functional_annotation", {}).get("mem_mb", 32000)
     shell:
-        "mkdir -p {RESULTS_DIR}/annotation/eggnog && "
-        "python scripts/extract_species_sequences.py "
-        "--species_table {input.species_table} "
-        "--pangenome_aa {input.pangenome_aa} "
-        "--output /tmp/species_query.faa 2>> {log} && "
-        "bash /home/heaven/rna/scripts/run_eggnog.sh "
-        "/tmp/species_query.faa {params.out_prefix} "
-        "/home/heaven/miniconda3/lib/python3.13/site-packages/data "
+        "bash scripts/run_eggnog.sh diamond "
+        "{input.faa} {params.out_prefix} "
+        "{params.eggnog_data_dir} "
         "{threads} {params.block_size} "
-        "2>> {log}"
+        "2> {log}"
 
 
-# ── Pfam 结构域注释 (补充 eggNOG, 对远缘序列更灵敏) ──
-rule pfam_annotate:
-    """对 species_table 基因做 Pfam HMM 结构域注释"""
+# ── eggNOG 注释: Track B 背景 — all_coding (Diamond, 富集背景) ──
+rule eggnog_annotate_all_coding:
+    """对全部 CDS 基因做 eggNOG Diamond 注释 → Feature C (富集背景)"""
     input:
-        query_faa = "/tmp/species_query.faa",
-        pfam_db   = "/home/heaven/references/pfam/Pfam-A.hmm",
+        faa = f"{RESULTS_DIR}/network/fa/all_coding.faa",
     output:
-        domtbl = f"{RESULTS_DIR}/annotation/eggnog/species_pfam.pfam.domtbl",
+        annotations     = f"{RESULTS_DIR}/annotation/eggnog/all_coding_annotations.tsv",
+        hits            = f"{RESULTS_DIR}/annotation/eggnog/all_coding_annotations.emapper.hits",
+        seed_orthologs  = f"{RESULTS_DIR}/annotation/eggnog/all_coding_annotations.emapper.seed_orthologs",
     params:
-        out_prefix = f"{RESULTS_DIR}/annotation/eggnog/species_pfam",
+        out_prefix = f"{RESULTS_DIR}/annotation/eggnog/all_coding_annotations",
+        eggnog_data_dir = EGGNOG_DATA_DIR,
+        block_size = lambda w: config.get("functional_annotation", {}).get("diamond_block_size", 1.0),
     conda:
         "../envs/func.yaml"
     log:
-        f"{LOGS_DIR}/eggnog/pfam.log"
+        f"{LOGS_DIR}/eggnog/all_coding_annotate.log"
     threads: lambda w: config.get("functional_annotation", {}).get("threads", 4)
     resources:
-        mem_mb = lambda w: config.get("functional_annotation", {}).get("mem_mb", 12288)
+        mem_mb = lambda w: config.get("functional_annotation", {}).get("mem_mb", 32000)
     shell:
-        "bash /home/heaven/rna/scripts/run_pfam.sh "
+        "bash scripts/run_eggnog.sh diamond "
+        "{input.faa} {params.out_prefix} "
+        "{params.eggnog_data_dir} "
+        "{threads} {params.block_size} "
+        "2> {log}"
+
+
+# ── Pfam 结构域注释: coding_hvg ──
+rule pfam_annotate_coding_hvg:
+    """对 coding_hvg 基因做 Pfam HMM 结构域注释"""
+    input:
+        query_faa = f"{RESULTS_DIR}/network/fa/coding_hvg.faa",
+        pfam_db   = PFAM_DB,
+    output:
+        domtbl = f"{RESULTS_DIR}/annotation/eggnog/coding_hvg_pfam.pfam.domtbl",
+    params:
+        out_prefix = f"{RESULTS_DIR}/annotation/eggnog/coding_hvg_pfam",
+    conda:
+        "../envs/func.yaml"
+    log:
+        f"{LOGS_DIR}/eggnog/coding_hvg_pfam.log"
+    threads: lambda w: config.get("functional_annotation", {}).get("threads", 4)
+    resources:
+        mem_mb = lambda w: config.get("functional_annotation", {}).get("mem_mb", 32000)
+    shell:
+        "bash scripts/run_pfam.sh "
         "{input.query_faa} {params.out_prefix} "
         "{input.pfam_db} {threads} 2> {log}"
 
@@ -216,7 +247,7 @@ rule generate_cog_abundance:
         cog_abundance = "results/annotation/eggnog/cog_abundance_matrix.tsv",
         go_abundance = "results/annotation/eggnog/go_abundance_matrix.tsv"
     shell:
-        "PYTHONPATH=/home/heaven/rna python scripts/generate_gene_abundance.py "
+        "PYTHONPATH=. python scripts/generate_gene_abundance.py "
         "{input.tpm_matrix} {input.eggnog_annot} "
         "{output.cog_abundance} {output.go_abundance}"
 
@@ -229,6 +260,6 @@ rule generate_ko_abundance:
     output:
         ko_abundance = "results/annotation/eggnog/ko_abundance_matrix.tsv"
     shell:
-        "PYTHONPATH=/home/heaven/rna python scripts/generate_ko_abundance.py "
+        "PYTHONPATH=. python scripts/generate_ko_abundance.py "
         "{input.tpm_matrix} {input.eggnog_annot} "
         "{output.ko_abundance}"

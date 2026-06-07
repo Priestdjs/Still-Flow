@@ -26,3 +26,9 @@ dependencies:
   # 可视化
   - matplotlib
   - seaborn
+
+  # 功能注释 (双轨网络需要 Diamond + Pfam)
+  - diamond
+  - hmmer
+  - eggnog-mapper
+  - seqkit

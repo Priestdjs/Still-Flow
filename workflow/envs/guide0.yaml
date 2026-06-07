@@ -16,7 +16,7 @@ dependencies:
 
   # 基因预测
   - prodigal
-
+  - seqkit
 
   # Python数据处理
   - python>=3.10

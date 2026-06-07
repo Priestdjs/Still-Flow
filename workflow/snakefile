@@ -5,6 +5,8 @@
 # 1. 加载配置文件
 configfile: "config/config.yaml"
 
+import os
+
 # 2. 定义通用路径变量和全局变量 (必须在 include rules 之前定义)
 #    因为 Snakemake 在解析 include 语句时就会执行规则中的变量引用
 DATA_DIR = config["paths"]["data_dir"]
@@ -18,6 +20,19 @@ SALMON_BIN = config.get("non_reference", {}).get("quantification", {}).get(
     "salmon-latest_linux_x86_64/bin/salmon"
 )
 
+# eggNOG 数据目录 (从 config 读取，或从环境变量获取)
+EGGNOG_DATA_DIR = config.get("paths", {}).get(
+    "eggnog_data_dir",
+    os.environ.get("EGGNOG_DATA_DIR", "references/eggnog")
+)
+
+# Pfam 数据库路径
+PFAM_DB = config.get("paths", {}).get(
+    "pfam_db",
+    os.environ.get("PFAM_DB", "references/pfam/Pfam-A.hmm")
+)
+PFAM_CLANS = os.path.join(os.path.dirname(PFAM_DB), "Pfam-A.clans.tsv")
+
 # 3. 加载模块规则
 include: "rules/qc.rules"
 include: "rules/host.rules"
@@ -28,7 +43,6 @@ include: "rules/func.rules"
 include: "rules/net.rules"       # 时间序列生态网络 + 群落状态预测
 
 # 确保结果目录存在
-import os
 os.makedirs(RESULTS_DIR, exist_ok=True)
 os.makedirs(LOGS_DIR, exist_ok=True)
 
@@ -43,25 +57,38 @@ def get_all_inputs():
     """根据分析模式返回需要的输入文件 (temp标记的中间文件不列入, Snakemake自动追踪)"""
     inputs = []
 
-    # QC模块 - 始终运行 (trimmed reads 已标记 temp, 由 host_filter/sortmerna 消费后自动删除)
-
-    # Host模块 - 如果启用 (host_removed reads 已标记 temp, 由 sortmerna 消费后自动删除)
+    # QC模块 - 始终运行
+    inputs.extend(expand([
+        f"{RESULTS_DIR}/fastqc_raw/{{sample}}_1_fastqc.html",
+        f"{RESULTS_DIR}/fastqc_raw/{{sample}}_2_fastqc.html",
+    ], sample=SAMPLES))
+    inputs.append(f"{RESULTS_DIR}/fastqc_raw/multiqc_report.html")
 
     # DeRibo模块 - 如果启用
-    # 注意: rrna_removed clean reads 非 temp, 被 bbnorm + salmon 共用, 保留
     if config.get("rrna_removal", {}).get("enabled", False):
         inputs.extend(expand(
             f"{RESULTS_DIR}/rrna_removed/{{sample}}_1_clean.fq.gz", sample=SAMPLES
         ))
+        inputs.append(f"{RESULTS_DIR}/rrna_removed/summary.tsv")
 
     # guide0非参模块 - 如果选择非参模式或both
     if config["analysis"]["mode"] in ["non_reference", "both"]:
         if config.get("non_reference", {}).get("enabled", True):
             inputs.extend([
+                f"{RESULTS_DIR}/assembly/assembly_summary.tsv",
                 f"{RESULTS_DIR}/genecatalog/pangenome.aa",
                 f"{RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv",
-                f"{RESULTS_DIR}/annotation/eggnog/species_annotations.tsv",
+                f"{RESULTS_DIR}/annotation/eggnog/pangenome_annotations.tsv",
+                f"{RESULTS_DIR}/annotation/eggnog/coding_hvg_annotations.tsv",
+                f"{RESULTS_DIR}/annotation/eggnog/all_coding_annotations.tsv",
             ])
+            # 功能丰度矩阵 (依赖 eggnog_annotate 完整注释)
+            if config.get("functional_annotation", {}).get("enabled", False):
+                inputs.extend([
+                    f"{RESULTS_DIR}/annotation/eggnog/cog_abundance_matrix.tsv",
+                    f"{RESULTS_DIR}/annotation/eggnog/go_abundance_matrix.tsv",
+                    f"{RESULTS_DIR}/annotation/eggnog/ko_abundance_matrix.tsv",
+                ])
 
     # guide1含参模块 - 如果选择含参模式或both
     if config["analysis"]["mode"] in ["reference_based", "both"]:
@@ -79,7 +106,22 @@ def get_all_inputs():
             f"{RESULTS_DIR}/network/graphsage_embeddings.tsv",
             f"{RESULTS_DIR}/network/functional_modules/module_assignments.tsv",
             f"{RESULTS_DIR}/network/functional_modules/module_enrichment.tsv",
+            f"{RESULTS_DIR}/network/module_summary.tsv",
+            f"{RESULTS_DIR}/network/topology_analysis.tsv",
+            f"{RESULTS_DIR}/network/degree_distribution.tsv",
+            f"{RESULTS_DIR}/network/keystone_species.tsv",
             f"{RESULTS_DIR}/network/figures/embedding_umap.pdf",
+            f"{RESULTS_DIR}/network/figures/keystone_circos_gsage.pdf",
+            f"{RESULTS_DIR}/network/figures/enrichment_heatmap.pdf",
+        ])
+
+    # Dual-Net模块 — 如果启用 (双轨网络分析)
+    if config.get("network_analysis_dual", {}).get("enabled", False):
+        inputs.extend([
+            f"{RESULTS_DIR}/network_dual/graphsage_embeddings.tsv",
+            f"{RESULTS_DIR}/network_dual/functional_modules/module_assignments.tsv",
+            f"{RESULTS_DIR}/network_dual/functional_modules/module_enrichment.tsv",
+            f"{RESULTS_DIR}/network_dual/figures/embedding_umap.pdf",
         ])
 
     # 整合分析 - 如果启用
@@ -112,6 +154,8 @@ rule all:
             enabled_modules.append("Func (定量+注释)")
         if config.get("network_analysis", {}).get("enabled", False):
             enabled_modules.append("Net (功能网络)")
+        if config.get("network_analysis_dual", {}).get("enabled", False):
+            enabled_modules.append("Dual-Net (双轨网络)")
         chain = " → ".join(enabled_modules)
         print(f"\n{'='*60}")
         print(f"宏转录组分析流程完成")
@@ -172,8 +216,6 @@ rule guide0_targets:
         f"{RESULTS_DIR}/assembly/assembly_summary.tsv",
         # 基因预测
         expand(f"{RESULTS_DIR}/gene_prediction/{{sample}}.genes.faa", sample=SAMPLES),
-        # 样本水平去冗余
-        expand(f"{RESULTS_DIR}/nr_genecatalog/{{sample}}.nr.aa", sample=SAMPLES),
         # 泛基因集
         f"{RESULTS_DIR}/genecatalog/pangenome.aa"
 
@@ -208,10 +250,11 @@ rule func_targets:
         # 过滤后的矩阵
         f"{RESULTS_DIR}/genecatalog/gene_count_matrix_filtered.tsv",
         f"{RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv",
-        # 物种级 eggNOG 注释
-        f"{RESULTS_DIR}/annotation/eggnog/species_annotations.tsv",
-        # 网络输入准备
-        f"{RESULTS_DIR}/network/species_table_filtered.tsv",
+        # 双轨 eggNOG 注释
+        f"{RESULTS_DIR}/annotation/eggnog/coding_hvg_annotations.tsv",
+        f"{RESULTS_DIR}/annotation/eggnog/all_coding_annotations.tsv",
+        # 网络输入准备 (双轨)
+        f"{RESULTS_DIR}/network/coding_hvg_genes.txt",
         # 功能丰度矩阵
         f"{RESULTS_DIR}/annotation/eggnog/cog_abundance_matrix.tsv",
         f"{RESULTS_DIR}/annotation/eggnog/go_abundance_matrix.tsv",
@@ -224,7 +267,7 @@ rule func_targets:
 rule net_targets:
     """Net模块最终输出: 功能模块 + 嵌入可视化"""
     input:
-        f"{RESULTS_DIR}/network/species_table_filtered.tsv",
+        f"{RESULTS_DIR}/network/coding_hvg_genes.txt",
         f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
         f"{RESULTS_DIR}/network/functional_features.tsv",
         f"{RESULTS_DIR}/network/graphsage_embeddings.tsv",
@@ -241,6 +284,17 @@ rule net_targets:
         f"{RESULTS_DIR}/network/figures/keystone_circos_gsage.pdf",
         f"{RESULTS_DIR}/network/figures/enrichment_heatmap.pdf",
 
+
+# ============================================
+# Dual-Net模块目标 — dual-track双轨网络分析
+# ============================================
+rule dual_net_targets:
+    """Dual-Net模块最终输出: 双轨过滤 + Diamond+Pfam + 功能模块"""
+    input:
+        f"{RESULTS_DIR}/network_dual/graphsage_embeddings.tsv",
+        f"{RESULTS_DIR}/network_dual/functional_modules/module_assignments.tsv",
+        f"{RESULTS_DIR}/network_dual/functional_modules/module_enrichment.tsv",
+        f"{RESULTS_DIR}/network_dual/figures/embedding_umap.pdf",
 
 # ============================================
 # 整合分析目标 - 待启用

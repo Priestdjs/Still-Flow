@@ -23,12 +23,12 @@ case "$MODE" in
     HITS_FILE="${OUT_PREFIX}.emapper.hits"
 
     # Step 1: Diamond blastp
-    echo "[1/2] Running Diamond blastp (very-sensitive, block-size=$BLOCK_SIZE)..."
+    echo "[1/2] Running Diamond blastp (more-sensitive, block-size=$BLOCK_SIZE)..."
     diamond blastp \
       -d "${DATA_DIR}/eggnog_proteins.dmnd" \
       -q "$INPUT" \
       --threads "$THREADS" \
-      --very-sensitive \
+      --more-sensitive \
       -e 0.001 \
       -k 3 \
       --block-size "$BLOCK_SIZE" \
@@ -60,13 +60,9 @@ case "$MODE" in
     echo "  eggNOG HMM mode (HMMER)"
     echo "========================================="
 
-    # HMMER 需要 -d 指定 HMM 数据库 (.h3* 索引文件必须存在)
-    HMM_DB="${DATA_DIR}/hmmer/Bacteria/Bacteria.hmm"
-    if [ ! -f "${HMM_DB}.h3f" ]; then
-      # 尝试父目录
-      HMM_DB="${DATA_DIR}/hmmer"
-    fi
-
+    # HMMER 模式: -d 只需传数据库名 (如 Bacteria), emapper内部自动拼路径
+    # 数据库名来自 hmmer/ 子目录名, 可通过环境变量 EGGNOG_HMM_DB 覆盖
+    HMM_DB="${EGGNOG_HMM_DB:-Bacteria}"
     echo "[1/1] Running eggNOG-mapper with HMMER (db=$HMM_DB)..."
     emapper.py \
       -i "$INPUT" \

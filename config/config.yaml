@@ -13,20 +13,20 @@
 #   bash run.sh              # 或一键脚本 (自动使用 profile)
 #   bash run.sh qc           # 一键脚本 + 指定模块
 #
-# 注意: MEGAHIT(14GB)和eggNOG(12GB)需独占内存, 这俩步骤不要与其他作业并行
-#       全局资源限制已提升至32GB, 可安全运行2个FastQC + 1个BBNorm并发
+# 注意: MEGAHIT(18GB)和eggNOG(12GB)需独占内存, 这俩步骤不要与其他作业并行
+#       全局资源限制24GB, 可安全运行2个FastQC + 1个BBNorm并发
 
 # ============================================
 # 基础配置
 # ============================================
 # PRJNA904281: 菜豆抗/感枯萎病根际宏转录组 (2026-05 切换)
 # 分组: RsC=抗病根际, ScC=感病根际
-samples: ["SRR22411044"]
+samples: ["SRR22411020","SRR22411021","SRR22411022","SRR22411033","SRR22411036","SRR22411037","SRR22411038","SRR22411039","SRR22411040","SRR22411041","SRR22411044","SRR22411045"]
 
 # 实验分组 (用于Net模块组间比较)
 groups:
-  RsC: ["SRR22411044"]
-  ScC: []
+  RsC: ["SRR22411020","SRR22411021","SRR22411022","SRR22411033","SRR22411044","SRR22411045"]
+  ScC: ["SRR22411036","SRR22411037","SRR22411038","SRR22411039","SRR22411040","SRR22411041"]
 
 # 分析模式: "non_reference" (非参组装), "reference_based" (含参组装), "both"
 analysis:
@@ -38,6 +38,11 @@ paths:
   results_dir: "results"
   references_dir: "references"
   logs_dir: "workflow/logs"
+  # eggNOG 数据库目录 (emapper.py --data_dir)
+  # 可通过环境变量 EGGNOG_DATA_DIR 覆盖
+  eggnog_data_dir: "/home/heaven/miniconda3/lib/python3.13/site-packages/data"
+  # Pfam 数据库路径
+  pfam_db: "/home/heaven/references/pfam/Pfam-A.hmm"
 
 # ============================================
 # QC模块 - 质控和预处理
@@ -107,13 +112,15 @@ non_reference:
     threads: 4           # MEGAHIT线程数 (de Bruijn图构建)
     mem_mb: 18432        # MEGAHIT内存上限 (实际 --memory 0.75 × 24GB WSL2 ≈ 18GB)
 
-  # CD-HIT去冗余
+  # 全局 CD-HIT 去冗余 (在 combine_pangenome 规则中执行)
+  # 样本级去冗余已移除，由 seqkit 长度过滤替代
   cdhit:
-    mem_mb: 12288        # CD-HIT内存上限 (-M参数, 原16000>系统15GB, 降至12GB)
-    threads: 4            # CD-HIT线程数
+    threads: 4
+    mem_mb: 12288
 
   gene_prediction:
     mode: "meta"          # meta=宏基因组模式, single=单基因组模式
+    min_protein_len: 100  # seqkit 最小蛋白长度 (aa, 对应 300bp 核苷酸)
 
   quantification:
     salmon_bin: "salmon-latest_linux_x86_64/bin/salmon"
@@ -168,11 +175,12 @@ functional_annotation:
 # Net模块 - 功能共表达网络分析 (策略一)
 # ============================================
 network_analysis:
-  enabled: false
+  enabled: true
 
   preprocessing:                     # 修复: 新增, 原config缺失此节
     min_tpm: 10.0                    # 网络分析前: 最低TPM过滤
     max_zero_frac: 0.5               # 最大缺失率 (超过此值的基因被移除)
+    top_n: 2500                       # 高变异基因数量 (coding_hvg方差筛选)
 
   network:
     correlation_threshold: 0.6       # Spearman相关系数阈值 (|r| ≥ 0.6)
@@ -183,3 +191,36 @@ network_analysis:
 
   modules:                           # 修复: 原名为 module_detection (与net.rules不一致)
     n_modules: "auto"                # 模块数量, auto=自动确定
+
+  visualization:                     # 网络可视化参数
+    edge_keep_pct: 5.0              # 正相关边保留比例 (top %)
+    edge_keep_pct_neg: 5.0          # 负相关边保留比例 (top %)
+    edge_min_r: 0.4                 # 最小相关系数阈值 (正)
+    edge_min_r_neg: 0.4             # 最小相关系数阈值 (负)
+
+# ============================================
+# Net模块 - 双轨网络分析 (dual-track, Diamond+Pfam)
+# ============================================
+network_analysis_dual:
+  enabled: false
+
+  preprocessing:
+    min_tpm: 1.0                    # 基础过滤: TPM下限
+    min_samples: 2                   # 基础过滤: 最少表达样本数
+    mean_tpm_min: 1.0               # 基础过滤: 平均TPM下限
+
+  network:
+    top_n: 2500                      # 高变异基因数量 (per track)
+
+  graphsage:
+    embedding_dim: 32                # GraphSAGE嵌入维度
+    epochs: 200                      # 训练轮数
+
+  modules:
+    n_modules: "auto"                # 模块数量, "auto"=自动选择
+
+  execution:
+    threads: 4                       # Diamond/Pfam线程
+    mem_mb: 16384                    # 总内存上限
+
+  output_dir: "results/network_dual"  # 输出目录

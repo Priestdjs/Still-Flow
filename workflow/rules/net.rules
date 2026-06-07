@@ -10,7 +10,7 @@
 #
 # 软加权: adj = |r|^β, β 自动选择 (scale-free topology fit)
 # 边过滤: 正负分开, 各取 top 5% |r|, |r| ≥ 0.4
-# 依赖: func 模块 (species_table + species_annotations)
+# 依赖: func 模块 (coding_hvg 前景 + all_coding 背景注释)
 # ============================================================
 
 
@@ -18,7 +18,7 @@
 rule build_coexpression_network:
     """Spearman 相关 → 软加权 (|r|^β, β 自动选择)"""
     input:
-        species_norm  = f"{RESULTS_DIR}/network/species_table_norm.tsv",
+        species_norm  = f"{RESULTS_DIR}/network/tpm_coding_hvg.tsv",
     output:
         adj_matrix    = f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
         adj_pos       = f"{RESULTS_DIR}/network/coexpression_adjacency_pos.npz",
@@ -31,7 +31,7 @@ rule build_coexpression_network:
     log:  f"{LOGS_DIR}/network/coexpression.log"
     shell:
         "python scripts/build_network.py "
-        "--species_table {RESULTS_DIR}/network/species_table_filtered.tsv "
+        "--species_table {RESULTS_DIR}/network/tpm_coding_hvg.tsv "
         "--species_norm {input.species_norm} "
         "--metadata {RESULTS_DIR}/../data/metadata.csv "
         "--tpm_raw {RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv "
@@ -44,10 +44,10 @@ rule build_coexpression_network:
 rule build_functional_graph:
     """功能特征向量 (COG + GO + KO + Pfam) + GraphSAGE 嵌入学习"""
     input:
-        species_table = f"{RESULTS_DIR}/network/species_table_filtered.tsv",
+        species_table = f"{RESULTS_DIR}/network/coding_hvg_genes.txt",
         adj_matrix    = f"{RESULTS_DIR}/network/coexpression_adjacency.npz",
-        eggnog        = f"{RESULTS_DIR}/annotation/eggnog/species_annotations.tsv",
-        pfam_domtbl   = f"{RESULTS_DIR}/annotation/eggnog/species_pfam.pfam.domtbl",
+        eggnog        = f"{RESULTS_DIR}/annotation/eggnog/coding_hvg_annotations.tsv",
+        pfam_domtbl   = f"{RESULTS_DIR}/annotation/eggnog/coding_hvg_pfam.pfam.domtbl",
     output:
         functional_features = f"{RESULTS_DIR}/network/functional_features.tsv",
         graphsage_embeddings= f"{RESULTS_DIR}/network/graphsage_embeddings.tsv",
@@ -154,11 +154,60 @@ rule visualize_modules:
         "--enrichment {input.module_enrichment} "
         "--adj_matrix {input.adj_matrix} "
         "--corr_matrix {input.corr_matrix} "
-        "--eggnog {RESULTS_DIR}/annotation/eggnog/species_annotations.tsv "
+        "--eggnog {RESULTS_DIR}/annotation/eggnog/coding_hvg_annotations.tsv "
         "--functional_features {RESULTS_DIR}/network/functional_features.tsv "
         "--out_dir {RESULTS_DIR}/network "
         "--edge_keep_pct {params.edge_keep_pct} "
         "--edge_keep_pct_neg {params.edge_keep_pct_neg} "
         "--edge_min_r {params.edge_min_r} "
         "--edge_min_r_neg {params.edge_min_r_neg} "
+        "2> {log}"
+
+
+# ══════════════════════════════════════════════════════════════
+# 双轨网络分析: 双轨过滤 + Diamond+Pfam 全注释 (单一编排规则)
+# ══════════════════════════════════════════════════════════════
+rule run_dual_network:
+    """Dual-track 8-step: two_track_filter → 3xDiamond+Pfam → coexpression → GraphSAGE → modules → viz"""
+    input:
+        tpm           = f"{RESULTS_DIR}/genecatalog/gene_tpm_matrix_filtered.tsv",
+        pangenome_aa  = f"{RESULTS_DIR}/genecatalog/pangenome.aa",
+        pangenome_faa = f"{RESULTS_DIR}/genecatalog/pangenome_combined.aa",
+        metadata      = f"{DATA_DIR}/metadata.csv",
+    output:
+        embeddings          = f"{RESULTS_DIR}/network_dual/graphsage_embeddings.tsv",
+        module_assignments  = f"{RESULTS_DIR}/network_dual/functional_modules/module_assignments.tsv",
+        module_enrichment   = f"{RESULTS_DIR}/network_dual/functional_modules/module_enrichment.tsv",
+        embedding_umap      = f"{RESULTS_DIR}/network_dual/figures/embedding_umap.pdf",
+    params:
+        out_dir         = lambda w: config.get("network_analysis_dual", {}).get("output_dir", "results/network_dual"),
+        top_n           = lambda w: config.get("network_analysis_dual", {}).get("network", {}).get("top_n", 2500),
+        embedding_dim   = lambda w: config.get("network_analysis_dual", {}).get("graphsage", {}).get("embedding_dim", 32),
+        epochs          = lambda w: config.get("network_analysis_dual", {}).get("graphsage", {}).get("epochs", 200),
+        n_modules       = lambda w: config.get("network_analysis_dual", {}).get("modules", {}).get("n_modules", "auto"),
+        eggnog_data_dir = EGGNOG_DATA_DIR,
+        pfam_db         = PFAM_DB,
+    conda:
+        "../envs/net.yaml"
+    log:
+        f"{LOGS_DIR}/network_dual/pipeline.log"
+    threads:
+        lambda w: config.get("network_analysis_dual", {}).get("execution", {}).get("threads", 4)
+    resources:
+        mem_mb = lambda w: config.get("network_analysis_dual", {}).get("execution", {}).get("mem_mb", 16384)
+    shell:
+        "PYTHONPATH=. python scripts/net_module/pipeline.py "
+        "--tpm {input.tpm} "
+        "--metadata {input.metadata} "
+        "--design dual "
+        "--pangenome_aa {input.pangenome_aa} "
+        "--pangenome_faa {input.pangenome_faa} "
+        "--eggnog_data_dir {params.eggnog_data_dir} "
+        "--pfam_db {params.pfam_db} "
+        "--pfam_clan_tsv {PFAM_CLANS} "
+        "--out_dir {params.out_dir} "
+        "--top_n {params.top_n} "
+        "--embedding_dim {params.embedding_dim} "
+        "{ '' if str(params.n_modules) == 'auto' else '--n_modules ' + str(params.n_modules) } "
+        "--threads {threads} "
         "2> {log}"

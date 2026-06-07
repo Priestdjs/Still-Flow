@@ -54,16 +54,18 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     # 构建网络 (软加权)
-    if timepoint_agg.shape[0] < 6:
-        print("[策略] 时间点<6, 使用全局网络")
-        networks = [build_global_network(tpm_norm)]
-    else:
+    # 无 Timepoint 列或时间点不足 → 全局网络
+    has_timepoints = "Timepoint" in metadata.columns
+    if has_timepoints and timepoint_agg.shape[0] >= 6:
         networks = build_sliding_window_networks(
             timepoint_agg=timepoint_agg,
             normalized_table=tpm_norm,
             metadata=metadata,
             window_size=args.window_size,
         )
+    else:
+        print("[策略] 使用全局网络")
+        networks = [build_global_network(tpm_norm)]
 
     # 保存网络 (pickle格式)
     with open(out_dir / "networks.pkl", "wb") as f:

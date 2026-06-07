@@ -36,28 +36,15 @@ rule bbnorm_normalize:
     shell:
         "mkdir -p results/bbnorm/ && "
         "bbnorm.sh "
-        "in={input.r1} "
-        "out=results/bbnorm/{wildcards.sample}_1_tmp.fq "
+        "in={input.r1} in2={input.r2} "
+        "out=results/bbnorm/{wildcards.sample}_1_norm.fq "
+        "out2=results/bbnorm/{wildcards.sample}_2_norm.fq "
         "target={params.target} mindepth={params.mindepth} "
         "bits=16 passes=2 "
         "threads={threads} "
         "2> {log} && "
-        "bbnorm.sh "
-        "in={input.r2} "
-        "out=results/bbnorm/{wildcards.sample}_2_tmp.fq "
-        "target={params.target} mindepth={params.mindepth} "
-        "bits=16 passes=2 "
-        "threads={threads} "
-        "2>> {log} && "
-        "repair.sh "
-        "in=results/bbnorm/{wildcards.sample}_1_tmp.fq "
-        "in2=results/bbnorm/{wildcards.sample}_2_tmp.fq "
-        "out=results/bbnorm/{wildcards.sample}_1_norm.fq "
-        "out2=results/bbnorm/{wildcards.sample}_2_norm.fq "
-        "repair && "
         "pigz -f results/bbnorm/{wildcards.sample}_1_norm.fq && "
-        "pigz -f results/bbnorm/{wildcards.sample}_2_norm.fq ; "
-        "RET=$?; rm -f results/bbnorm/{wildcards.sample}_1_tmp.fq results/bbnorm/{wildcards.sample}_2_tmp.fq; exit $RET"
+        "pigz -f results/bbnorm/{wildcards.sample}_2_norm.fq"
 
 
 rule megahit_assembly:
@@ -102,62 +89,39 @@ rule megahit_assembly:
 
 
 rule prodigal_gene_prediction:
-    """使用Prodigal进行基因预测"""
+    """使用Prodigal进行基因预测, 并用seqkit过滤短序列"""
     input:
         contigs = "results/assembly/{sample}/contigs.fa"
     output:
         genes_aa = "results/gene_prediction/{sample}.genes.faa",
         genes_nt = "results/gene_prediction/{sample}.genes.ffn"
     params:
-        mode = lambda w: config["non_reference"]["gene_prediction"]["mode"]
+        mode = lambda w: config["non_reference"]["gene_prediction"]["mode"],
+        min_protein_len = lambda w: config["non_reference"]["gene_prediction"].get("min_protein_len", 100),
     conda:
-        "../envs/func.yaml"
+        "../envs/guide0.yaml"
     log:
         "logs/prodigal/{sample}.log"
     shell:
         "if [ -s {input.contigs} ]; then "
         "mkdir -p results/gene_prediction/ && "
         "prodigal -i {input.contigs} "
-        "-a {output.genes_aa} "
-        "-d {output.genes_nt} "
-        "-f gff -p {params.mode} 2> {log}; "
+        "-a {output.genes_aa}.raw "
+        "-d {output.genes_nt}.raw "
+        "-f gff -p {params.mode} 2> {log} && "
+        "seqkit grep -n -r -p 'partial=00' {output.genes_aa}.raw -o {output.genes_aa}.tmp && "
+        "seqkit seq -m {params.min_protein_len} {output.genes_aa}.tmp -o {output.genes_aa} && "
+        "seqkit grep -f <(grep '^>' {output.genes_aa} | sed 's/^>//' | cut -d' ' -f1) {output.genes_nt}.raw -o {output.genes_nt} && "
+        "rm {output.genes_aa}.raw {output.genes_nt}.raw {output.genes_aa}.tmp; "
         "else "
         "touch {output.genes_aa} {output.genes_nt}; "
         "fi"
 
 
-rule cdhit_clustering:
-    """使用CD-HIT进行去冗余"""
-    input:
-        genes_aa = "results/gene_prediction/{sample}.genes.faa"
-    output:
-        nr_aa = "results/nr_genecatalog/{sample}.nr.aa"
-    params:
-        identity = 0.95,
-        cdhit_mem = lambda w: config.get("non_reference", {}).get("cdhit", {}).get("mem_mb", 12288),
-        cdhit_threads = lambda w: config.get("non_reference", {}).get("cdhit", {}).get("threads", 4),
-    conda:
-        "../envs/guide0.yaml"
-    log:
-        "logs/cdhit/{sample}.log"
-    threads: lambda w: config.get("non_reference", {}).get("cdhit", {}).get("threads", 4)
-    resources:
-        mem_mb = lambda w: config.get("non_reference", {}).get("cdhit", {}).get("mem_mb", 12288)
-    shell:
-        "if [ -s {input.genes_aa} ]; then "
-        "mkdir -p results/nr_genecatalog/ && "
-        "cd-hit -i {input.genes_aa} "
-        "-o {output.nr_aa} "
-        "-c {params.identity} -T {threads} -M {params.cdhit_mem} 2> {log}; "
-        "else "
-        "touch {output.nr_aa}; "
-        "fi"
-
-
 rule combine_pangenome:
-    """合并所有样本的非冗余基因集构建泛基因集"""
+    """合并所有样本的基因集构建泛基因集 (含全局 CD-HIT 去冗余)"""
     input:
-        expand("results/nr_genecatalog/{sample}.nr.aa", sample=config["samples"])
+        expand("results/gene_prediction/{sample}.genes.faa", sample=config["samples"])
     output:
         pangenome_aa = "results/genecatalog/pangenome_combined.aa",
         pangenome_nt = "results/genecatalog/pangenome_combined.ffn",
@@ -167,8 +131,8 @@ rule combine_pangenome:
         identity = 0.95,
         samples = ",".join(config["samples"]),
         results_dir = "results",
-        cdhit_mem = lambda w: config.get("non_reference", {}).get("cdhit", {}).get("mem_mb", 12288),
-        cdhit_threads = lambda w: config.get("non_reference", {}).get("cdhit", {}).get("threads", 4),
+        cdhit_mem = lambda w: config.get("non_reference", {}).get("quantification", {}).get("index_mem_mb", 12288),
+        cdhit_threads = lambda w: config.get("non_reference", {}).get("quantification", {}).get("threads", 4),
     conda:
         "../envs/func.yaml"
     log:

@@ -11,6 +11,7 @@
 #   bash run.sh guide0    # 只运行非参组装模块
 #   bash run.sh func      # 只运行Func模块
 #   bash run.sh net       # 只运行Net模块
+#   bash run.sh dual_net  # 只运行Dual-Net模块
 #   bash run.sh -n        # 干跑 (dry-run), 只看不执行
 # ============================================================
 set -euo pipefail
@@ -18,7 +19,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 SNAKEFILE="workflow/snakefile"
-PROFILE="workflow/profile"   # 内置 cores=4, mem_mb=14336, use-conda
+PROFILE="workflow/profile"   # 内置 cores=4, mem_mb=24576, use-conda
 DRY_RUN=""
 
 # 解析参数
@@ -31,6 +32,7 @@ while [[ $# -gt 0 ]]; do
         guide0)   TARGET="guide0_targets" ;;
         func)     TARGET="func_targets" ;;
         net)      TARGET="net_targets" ;;
+        dual_net) TARGET="dual_net_targets" ;;
         -n)       DRY_RUN="-n" ;;
         *)        echo "未知参数: $1"; exit 1 ;;
     esac
@@ -51,7 +53,7 @@ echo "============================================"
 echo "宏转录组分析流程"
 echo "============================================"
 echo "Snakefile : $SNAKEFILE"
-echo "Profile   : $PROFILE (cores=4, mem_mb=14336, use-conda)"
+echo "Profile   : $PROFILE (cores=4, mem_mb=24576, use-conda)"
 echo "目标      : ${TARGET:-完整流程}"
 echo "============================================"
 echo ""

@@ -39,12 +39,12 @@ def merge_pangenome(samples, results_dir, output_aa, output_nt):
     aa_count = 0
     nt_count = 0
 
-    # 合并氨基酸序列
+    # 合并氨基酸序列 (直接读取 gene_prediction)
     with open(output_aa, 'w') as out_aa:
         for sample in samples:
-            nr_file = results_path / "nr_genecatalog" / f"{sample}.nr.aa"
-            if nr_file.exists():
-                with open(nr_file, 'r') as f:
+            gene_file = results_path / "gene_prediction" / f"{sample}.genes.faa"
+            if gene_file.exists():
+                with open(gene_file, 'r') as f:
                     for line in f:
                         if line.startswith(">"):
                             line = f">{sample}|{line[1:]}"
@@ -52,17 +52,15 @@ def merge_pangenome(samples, results_dir, output_aa, output_nt):
                         out_aa.write(line)
                 nr_count += 1
             else:
-                print(f"警告: 样本 {sample} 的 NR 文件不存在: {nr_file}",
+                print(f"警告: 样本 {sample} 的基因预测文件不存在: {gene_file}",
                       file=sys.stderr)
 
-    # 合并核苷酸序列（优先使用 nr.ffn，回退到 genes.ffn）
+    # 合并核苷酸序列
     with open(output_nt, 'w') as out_nt:
         for sample in samples:
-            nr_file = results_path / "nr_genecatalog" / f"{sample}.nr.ffn"
-            genes_file = results_path / "gene_prediction" / f"{sample}.genes.ffn"
-            ffn_file = nr_file if nr_file.exists() else (genes_file if genes_file.exists() else None)
-            if ffn_file:
-                with open(ffn_file, 'r') as f:
+            gene_file = results_path / "gene_prediction" / f"{sample}.genes.ffn"
+            if gene_file.exists():
+                with open(gene_file, 'r') as f:
                     for line in f:
                         if line.startswith(">"):
                             line = f">{sample}|{line[1:]}"

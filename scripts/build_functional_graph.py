@@ -37,6 +37,8 @@ def main():
     parser.add_argument("--out_dir", required=True, help="输出目录")
     parser.add_argument("--embedding_dim", type=int, default=32)
     parser.add_argument("--epochs", type=int, default=200)
+    parser.add_argument("--r_threshold", type=float, default=0.4,
+                        help="Spearman 相关系数阈值 (回退建网时使用)")
     args = parser.parse_args()
 
     out_dir = Path(args.out_dir)
