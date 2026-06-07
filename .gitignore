@@ -52,3 +52,6 @@ Thumbs.db
 # 中间文件
 *.tmp
 *.temp
+
+# 个人待办/笔记
+TODO*.md
